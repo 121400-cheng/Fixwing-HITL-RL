@@ -1,0 +1,17 @@
+# Large installers (download from official QGroundControl site)
+*.exe
+*.AppImage
+*.dmg
+
+# Python cache
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Temporary Office / Editor files
+~$*.docx
+~$*.xlsx
+.DS_Store
+Thumbs.db

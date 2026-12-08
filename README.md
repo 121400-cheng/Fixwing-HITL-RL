@@ -1,0 +1,80 @@
+# Fixed-Wing UAV Simulation & RL Sim-to-PX4 Platform (SITL / HITL)
+
+单架固定翼飞行器半实物仿真（HITL）与强化学习跨域验证平台，面向**强化学习空战/任务决策**与**固定翼三维轨迹规划**算法验证。
+
+## ✨ 核心进展与演示
+
+### 1. 第一阶段：PX4 SITL + Gazebo Harmonic (`gz_rc_cessna`) + Windows QGC + ROS 2 Offboard
+- 在 WSL2（Ubuntu 24.04）无头模式运行 **PX4 + Gazebo Harmonic (`gz_rc_cessna`)**，Windows 本机原生运行 **QGroundControl** 实时监控与起飞；
+- 打通 **ROS 2 Jazzy + Micro-XRCE-DDS** 25 Hz 闭环控制（`/fmu/in/vehicle_attitude_setpoint_v1`），实现滚转 `+22° → -22°` 自主 S 弯机动（稳态误差 `< 0.3°`）。
+
+![PX4 SITL + Gazebo Harmonic 3D Demo](cessna_sitl_demo.gif)
+
+![ROS 2 Offboard S-Turn Tracking](ros2_offboard_tracking.png)
+
+---
+
+### 2. 第二阶段：JSBSim 6-DOF 强化学习训练 + ONNX 零样本跨域实飞（Sim-to-PX4）
+- 基于 `jsbsim` 封装对齐 PX4 Offboard `[滚转, 俯仰, 油门]` 接口的 6-DOF Gymnasium 环境（支持 `c172p` / `f16` 切换，内置 50 Hz 姿态内环 PD 及风场/动作延迟域随机化，单核速度 > 3,000 RL-steps/s）；
+- 使用 **PPO** 离线训练 180,000 步并导出轻量化 ONNX 策略模型 `policy_jsbsim_fixwing.onnx`（单步推理耗时仅 **`0.095 ms`**）；
+- 未经微调直接加载至 ROS 2 节点接管 PX4 + Gazebo 固定翼，成功完成零样本三维目标拦截与自动切换。
+
+![Sim-to-PX4 3D Pursuit Demo](sim2px4_onnx_demo.gif)
+
+![Sim-to-PX4 Flight Analysis](sim2px4_onnx_flight.png)
+
+---
+
+## 📁 仓库目录结构
+
+```text
+Fixwing/
+├── README.md                                     # 项目说明文档
+├── requirements.txt                              # Windows 端训练/绘图依赖
+├── 单架固定翼半实物仿真平台调研与搭建方案.docx       # 平台架构调研与硬件采购方案报告
+├── 启动固定翼仿真_连Windows_QGC.bat               # 一键启动 PX4 + Gazebo Harmonic (无头模式)
+├── 启动ROS2_Offboard测试.bat                     # 一键启动 ROS 2 S 弯 Offboard 控制测试
+├── 启动JSBSim_ONNX跨域实飞.bat                   # 一键运行 JSBSim ONNX 策略接管 PX4 实飞
+├── fixwing_offboard_node.py                      # ROS 2 双模式（姿态/航点）固定翼 Offboard 模板
+├── run_cessna_flight.py                          # MAVLink 自动起飞、盘旋与遥测录制脚本
+├── render_cessna_video.py                        # PX4 自主起飞盘旋 3D 视频/动图渲染脚本
+├── render_sim2px4_video.py                       # Sim-to-PX4 跨域实飞 3D 视频/动图渲染脚本
+├── rl_jsbsim/
+│   ├── jsbsim_fixwing_env.py                     # 对齐 PX4 接口的 JSBSim 6-DOF Gymnasium 环境
+│   ├── train_ppo_and_export.py                   # PPO 离线训练与 ONNX 导出脚本
+│   ├── ros2_onnx_policy_node.py                  # ROS 2 / Jetson 通用 ONNX 推理控制节点
+│   ├── policy_jsbsim_fixwing.onnx                # 导出的 ONNX 策略模型（可直接部署至 Jetson）
+│   ├── ppo_jsbsim_fixwing.zip                    # Stable-Baselines3 PPO 训练权重
+│   └── rl_training_eval.png                      # JSBSim 6-DOF ONNX 策略评估图
+└── *.csv / *.png / *.gif / *.mp4                 # 实测飞行遥测日志与可视化成果
+```
+
+---
+
+## 🚀 快速开始
+
+### 1. 安装依赖（Windows 训练/可视化端）
+```bash
+pip install -r requirements.txt
+```
+地面站请从 [QGroundControl 官网](https://docs.qgroundcontrol.com/master/en/qgc-user-guide/getting_started/download_and_install.html) 下载安装 Windows 版本。
+
+### 2. 启动第一阶段 PX4 + Gazebo 仿真与 QGC 联调
+1. 双击运行 `启动固定翼仿真_连Windows_QGC.bat`；
+2. 打开 Windows 版 QGroundControl，在 `Application Settings -> Comm Links` 添加 UDP 链接指向窗口打印的 `<WSL2_IP>:18570`，连接并点击 **Takeoff** 起飞盘旋；
+3. 飞机在空中稳定盘旋后，双击 `启动ROS2_Offboard测试.bat` 验证 ROS 2 Offboard 接管。
+
+### 3. 运行第二阶段 JSBSim RL 训练与 Sim-to-PX4 跨域实飞
+```bash
+# 在 Windows 端重新训练 PPO 并导出 ONNX
+python rl_jsbsim/train_ppo_and_export.py
+```
+训练完成后，在飞机空中盘旋时双击 `启动JSBSim_ONNX跨域实飞.bat` 即可在 QGC 实时观看 ONNX 策略接管 PX4 追击三维目标。
+
+---
+
+## 🛠️ 后续阶段（HITL 硬件在环迁移）
+待 **Pixhawk / CUAV 飞控板 + NVIDIA Jetson Orin + X-Plane** 到位后：
+1. 将 `rl_jsbsim/ros2_onnx_policy_node.py` 与 `policy_jsbsim_fixwing.onnx` 直接拷贝至 Jetson；
+2. 飞控开启 `SYS_HITL=1` 并通过 `TELEM2` 硬件串口（`921600 bps`）直连 Jetson；
+3. Jetson 上将通信桥改为 `MicroXRCEAgent serial --dev /dev/ttyTHS1 -b 921600`，算法代码零修改即可切换为半实物仿真。
