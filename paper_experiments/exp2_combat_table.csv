@@ -1,0 +1,7 @@
+Regime,Policy,Win_Rate,Max_WEZ_Lock_s,Mean_ATA_deg,Infer_Time_ms
+SITL (0.0s),PurePursuit,100.0%,2.60 ± 0.00,20.5 ± 8.9,0.0138
+SITL (0.0s),LeadPursuit,100.0%,2.61 ± 0.03,20.2 ± 8.6,0.0142
+SITL (0.0s),PPO-DR (ONNX),100.0%,2.61 ± 0.04,20.0 ± 8.3,0.0754
+HITL (0.4s),PurePursuit,100.0%,2.60 ± 0.00,20.5 ± 8.9,0.0099
+HITL (0.4s),LeadPursuit,100.0%,2.61 ± 0.03,20.2 ± 8.6,0.0126
+HITL (0.4s),PPO-DR (ONNX),100.0%,2.61 ± 0.04,20.0 ± 8.4,0.0642
