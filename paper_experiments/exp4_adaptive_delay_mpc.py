@@ -156,6 +156,7 @@ def run_trial(method: str, seed: int = 0, duration: float = 75.0, wind_mps: floa
 
     n_steps = int(duration / dt_ctrl)
     ts, pos_errs, tau_true_s, tau_hat_s, comp_ms = [], [], [], [], []
+    traj_act, traj_ref = [], []
     last_rc = 0.0
 
     for k in range(n_steps):
@@ -178,6 +179,8 @@ def run_trial(method: str, seed: int = 0, duration: float = 75.0, wind_mps: floa
 
         p_ref, v_ref, a_ref = ref_orbit_3d(t)
         pos_errs.append(float(np.linalg.norm(pos - p_ref)))
+        traj_act.append(pos)
+        traj_ref.append(p_ref)
         ts.append(t)
         tau_true_s.append(tau_true)
 
@@ -246,6 +249,8 @@ def run_trial(method: str, seed: int = 0, duration: float = 75.0, wind_mps: floa
         "tau_hat": np.array(tau_hat_s),
         "tau_mae": tau_err_mae,
         "comp_ms": float(np.mean(comp_ms)),
+        "traj_act": np.array(traj_act),
+        "traj_ref": np.array(traj_ref),
     }
 
 
