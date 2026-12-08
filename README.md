@@ -39,6 +39,8 @@
 - 借鉴 *CJA* 2026 虚拟障碍物场思路，在 `traj_planning_3d/ros2_3d_obstacle_planner_node.py` 中实现 **9 座错位立体障碍柱 + 切向向量场避障 + 协调转弯微分平坦控制律**；
 - 直接接管 PX4 + Gazebo 固定翼连续穿过 3 层障碍并**精准抵达终点中心（`< 10 m`）**，**全程零碰撞、最小安全裕度 `6.68 m`**。
 
+![3D Obstacle Avoidance 3D Demo](traj_planning_3d/obstacle_avoidance_demo.gif)
+
 ![3D Obstacle Avoidance Result](traj_planning_3d/obstacle_avoidance_result.png)
 
 ---
