@@ -70,15 +70,21 @@
 #### 6.1 轨迹跟踪严格控变量公平消融（所有方法 100% 相同增益 `KP=0.25, KV=0.75`）
 - 无延迟时基线与 `Delay-MPC` 误差严格相等（`32.93 m`）；在 `0.6 s` 真实延迟 + `5 m/s` 侧风下，**Delay-MPC 将三维位置 RMSE 净降低 `63.6%`**（`77.67 m → 28.26 m`），`0.8 s` 延迟下有效抑制发散振荡。
 
+![Strict Fair Ablation Animation](paper_experiments/exp1_fair_ablation_demo.gif)
+
 ![Strict Fair Ablation](paper_experiments/exp1_fair_ablation.png)
 
 #### 6.2 50 个随机密集三维障碍场景大样本统计（A\* + 三次 B 样条 + 1 Hz 重规划 + 延迟 MPC）
 - 在 `0.3 s` 延迟 + `4 m/s` 侧风下对比反应式 APF 与完整规划架构：**A\* + B-Spline + Delay-MPC 实现 `100.0%`（50/50）零碰撞成功率**（APF 仅 `52.0%`），最小安全裕度 **`13.1 ± 2.3 m`**（APF `5.0 ± 7.6 m`），Welch t 检验 **$p = 1.29 \times 10^{-9}$**。
 
+![A*+B-Spline+MPC vs Reactive APF Animation](paper_experiments/exp3_astar_vs_apf_demo.gif)
+
 ![50-Scene Planning Benchmark](paper_experiments/exp3_50scenes_planning_comparison.png)
 
 #### 6.3 纯 RL v2（零启发式 + 4 帧历史 + PFSP 自博弈 + 能量/被锁奖励）100 局统计评测
 - 对阵**反应式防御蓝机** + `0.4 s` 延迟（N=100）：纯 RL v2 实现 **`0.0%` 坠机/被锁败率**，平均瞄准角从旧版 `51.2°` 降至 **`34.6° ± 5.7°`**（均值与方差均优于 PurePursuit `36.1° ± 8.7°` 与 LeadPursuit `36.3° ± 9.0°`）。
+
+![Pure RL v2 vs Reactive Blue Animation](paper_experiments/rl_v2_pure_combat_demo.gif)
 
 ![Pure RL v2 100-Episode Eval](paper_experiments/rl_v2_100ep_comparison.png)
 
