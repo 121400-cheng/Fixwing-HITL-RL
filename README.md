@@ -65,6 +65,25 @@
 
 ---
 
+### 6. 审稿级严谨优化版实验（严格控变量 + 大样本 + 显著性检验）
+
+#### 6.1 轨迹跟踪严格控变量公平消融（所有方法 100% 相同增益 `KP=0.25, KV=0.75`）
+- 无延迟时基线与 `Delay-MPC` 误差严格相等（`32.93 m`）；在 `0.6 s` 真实延迟 + `5 m/s` 侧风下，**Delay-MPC 将三维位置 RMSE 净降低 `63.6%`**（`77.67 m → 28.26 m`），`0.8 s` 延迟下有效抑制发散振荡。
+
+![Strict Fair Ablation](paper_experiments/exp1_fair_ablation.png)
+
+#### 6.2 50 个随机密集三维障碍场景大样本统计（A\* + 三次 B 样条 + 1 Hz 重规划 + 延迟 MPC）
+- 在 `0.3 s` 延迟 + `4 m/s` 侧风下对比反应式 APF 与完整规划架构：**A\* + B-Spline + Delay-MPC 实现 `100.0%`（50/50）零碰撞成功率**（APF 仅 `52.0%`），最小安全裕度 **`13.1 ± 2.3 m`**（APF `5.0 ± 7.6 m`），Welch t 检验 **$p = 1.29 \times 10^{-9}$**。
+
+![50-Scene Planning Benchmark](paper_experiments/exp3_50scenes_planning_comparison.png)
+
+#### 6.3 纯 RL v2（零启发式 + 4 帧历史 + PFSP 自博弈 + 能量/被锁奖励）100 局统计评测
+- 对阵**反应式防御蓝机** + `0.4 s` 延迟（N=100）：纯 RL v2 实现 **`0.0%` 坠机/被锁败率**，平均瞄准角从旧版 `51.2°` 降至 **`34.6° ± 5.7°`**（均值与方差均优于 PurePursuit `36.1° ± 8.7°` 与 LeadPursuit `36.3° ± 9.0°`）。
+
+![Pure RL v2 100-Episode Eval](paper_experiments/rl_v2_100ep_comparison.png)
+
+---
+
 ## 📁 仓库目录结构
 
 ```text
@@ -95,8 +114,17 @@ Fixwing/
 │   └── dogfight_1v1_demo.gif / .mp4 / _eval.png  # 1v1 空战 3D 动图、高清视频与评估图
 ├── traj_planning_3d/
 │   ├── ros2_3d_obstacle_planner_node.py          # ROS 2 三维障碍物走廊避障规划与跟踪节点
-│   ├── plot_obstacle_flight.py                   # 3D 避障轨迹与安全裕度绘图脚本
-│   └── obstacle_avoidance_result.png             # PX4 实飞 3D 避障评估图
+│   ├── astar_bspline_mpc_benchmark.py            # A* + 三次 B 样条 + 1 Hz 重规划 + 延迟 MPC (50 场景评测)
+│   ├── plot_obstacle_flight.py / render_obstacle_video.py
+│   └── obstacle_avoidance_result.png / _demo.gif # PX4 实飞 3D 避障评估图与动图
+├── paper_experiments/
+│   ├── exp1_fair_ablation.py / .csv / .png       # 严格控变量轨迹跟踪延迟消融实验
+│   ├── exp2_air_combat_benchmark.py / .csv / .png# 1v1 空战 SITL vs HITL 批量评测
+│   ├── rl_step1_pure_rl_ablation.py              # 去启发式纯 RL 诚实消融基准
+│   ├── rl_v2_100ep_eval.csv / _comparison.png    # 3 代 PFSP 纯 RL v2 100 局统计评测
+│   ├── exp3_50scenes_planning_table.csv / .png   # 50 随机障碍场景成功率统计表与对比图
+│   └── render_paper_exp_videos.py / *_demo.gif   # 实验一/实验二同屏对比动画
+├── .agents/skills/fixwing-research-rigor/SKILL.md# 固定翼 RL/规划/HITL 科研自检规范 Skill
 └── *.csv / *.png / *.gif / *.mp4                 # 实测飞行遥测日志与可视化成果
 ```
 
