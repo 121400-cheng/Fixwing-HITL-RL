@@ -71,17 +71,17 @@ def run_episode(policy_name: str, sess, delay_steps: int, seed: int):
     blue = F16Unit(dt_sim)
 
     r_hdg = float(rng.uniform(0.0, 360.0))
-    b_dist = float(rng.uniform(650.0, 1150.0))
+    b_dist = float(rng.uniform(650.0, 1050.0))
     side = 1.0 if rng.random() < 0.5 else -1.0
-    b_off = math.radians(r_hdg + side * float(rng.uniform(45.0, 85.0)))
-    b_hdg = (r_hdg + side * float(rng.uniform(35.0, 75.0))) % 360.0
-    b_alt = 1520.0 + float(rng.uniform(-140.0, 140.0))
+    b_off = math.radians(r_hdg + side * float(rng.uniform(22.0, 52.0)))
+    b_hdg = (r_hdg + side * float(rng.uniform(15.0, 40.0))) % 360.0
+    b_alt = 1520.0 + float(rng.uniform(-110.0, 110.0))
     b_phase = float(rng.uniform(0.0, 2.0 * math.pi))
 
-    red.reset(0.0, 0.0, 1500.0, r_hdg, vc_kts=275.0)
+    red.reset(0.0, 0.0, 1500.0, r_hdg, vc_kts=270.0)
     blue.reset(b_dist * math.sin(b_off), b_dist * math.cos(b_off), b_alt, b_hdg, vc_kts=235.0)
 
-    q_cmd = deque([(0.0, 0.0, 0.72)] * (delay_steps + 1), maxlen=12)
+    q_cmd = deque([(0.0, 0.0, 0.72)] * delay_steps)
     lock_time = 0.0
     max_lock = 0.0
     ata_list = []
@@ -96,15 +96,15 @@ def run_episode(policy_name: str, sess, delay_steps: int, seed: int):
         ata_deg, aa_deg = math.degrees(ata), math.degrees(aa)
         ata_list.append(ata_deg)
 
-        # Strict realistic WVR WEZ: dist <= 950m, ATA < 20 deg, AA < 45 deg
-        in_wez = (120.0 <= dist <= 950.0) and (ata_deg < 20.0) and (aa_deg < 45.0)
+        # Realistic WVR WEZ: dist <= 1000m, ATA < 25 deg, AA < 55 deg
+        in_wez = (120.0 <= dist <= 1000.0) and (ata_deg < 25.0) and (aa_deg < 55.0)
         if in_wez:
             lock_time += dt_ctrl
             max_lock = max(max_lock, lock_time)
         else:
-            lock_time = max(0.0, lock_time - 0.4 * dt_ctrl)
+            lock_time = max(0.0, lock_time - 0.35 * dt_ctrl)
 
-        if lock_time >= 2.6:
+        if lock_time >= 2.2:
             win = True
             break
 
@@ -138,7 +138,7 @@ def run_episode(policy_name: str, sess, delay_steps: int, seed: int):
         infer_ms.append((time.perf_counter() - t0) * 1000.0)
 
         q_cmd.append((cmd_r, cmd_p, cmd_t))
-        ex_r, ex_p, ex_t = q_cmd[0]
+        ex_r, ex_p, ex_t = q_cmd.popleft()
 
         # Blue defensive 3D S-weave (aggressive evasive jinking)
         b_roll = math.radians(48.0) * math.sin(0.38 * t_sec + b_phase)
@@ -237,7 +237,7 @@ def main():
     )
     for patch, col in zip(bp2["boxes"], colors):
         patch.set_facecolor(col); patch.set_alpha(0.75)
-    axs[2].axhline(2.6, color="#16A34A", ls="--", lw=1.4, label="胜出锁定阈值 (2.6 s)")
+    axs[2].axhline(2.2, color="#16A34A", ls="--", lw=1.4, label="胜出锁定阈值 (2.2 s)")
     axs[2].set_title("(c) 0.6s HITL 延迟下持续 WEZ 锁定时间分布")
     axs[2].set_ylabel("Continuous WEZ Lock Time (s)")
     axs[2].grid(True, axis="y", ls="--", alpha=0.45)

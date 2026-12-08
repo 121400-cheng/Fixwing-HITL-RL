@@ -1,7 +1,7 @@
 Regime,Policy,Win_Rate,Max_WEZ_Lock_s,Mean_ATA_deg,Infer_Time_ms
-SITL (0.0s),PurePursuit,100.0%,2.60 ± 0.00,20.5 ± 8.9,0.0138
-SITL (0.0s),LeadPursuit,100.0%,2.61 ± 0.03,20.2 ± 8.6,0.0142
-SITL (0.0s),PPO-DR (ONNX),100.0%,2.61 ± 0.04,20.0 ± 8.3,0.0754
-HITL (0.4s),PurePursuit,100.0%,2.60 ± 0.00,20.5 ± 8.9,0.0099
-HITL (0.4s),LeadPursuit,100.0%,2.61 ± 0.03,20.2 ± 8.6,0.0126
-HITL (0.4s),PPO-DR (ONNX),100.0%,2.61 ± 0.04,20.0 ± 8.4,0.0642
+SITL (0.0s),PurePursuit,83.3%,2.07 ± 0.79,35.6 ± 8.7,0.0109
+SITL (0.0s),LeadPursuit,91.7%,2.34 ± 0.21,33.5 ± 7.7,0.0157
+SITL (0.0s),PPO-DR (ONNX),95.8%,2.38 ± 0.08,32.6 ± 8.0,0.1086
+HITL (0.6s),PurePursuit,87.5%,2.16 ± 0.68,36.5 ± 9.0,0.0152
+HITL (0.6s),LeadPursuit,91.7%,2.26 ± 0.50,34.2 ± 7.7,0.0200
+HITL (0.6s),PPO-DR (ONNX),91.7%,2.28 ± 0.48,33.2 ± 7.1,0.1058
