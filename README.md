@@ -25,6 +25,24 @@
 
 ---
 
+### 3. 核心算法拓展 A：双机 JSBSim 6-DOF 1v1 红蓝空战对抗（F-16 3D 缠斗）
+- 构建双 F-16 6-DOF 近距格斗环境（`air_combat_1v1/jsbsim_1v1_combat_env.py`），内置大坡度协调过载拉杆、蓝机三维爬升/俯冲蛇形规避，以及标准 **ATA（瞄准角）/ AA（进入角）/ WEZ（尾追锁定区）** 判定；
+- PPO 训练并导出 `policy_1v1_f16.onnx`，在 20.2 秒激烈三维缠斗中持续锁定 **`5.3 s`** 胜出。
+
+![1v1 F-16 Dogfight 3D Demo](air_combat_1v1/dogfight_1v1_demo.gif)
+
+![1v1 F-16 Dogfight Analysis](air_combat_1v1/dogfight_1v1_eval.png)
+
+---
+
+### 4. 核心算法拓展 B：3D 密集障碍物走廊自主避障轨迹规划（PX4 + ROS 2 实飞）
+- 借鉴 *CJA* 2026 虚拟障碍物场思路，在 `traj_planning_3d/ros2_3d_obstacle_planner_node.py` 中实现 **9 座错位立体障碍柱 + 切向向量场避障 + 协调转弯微分平坦控制律**；
+- 直接接管 PX4 + Gazebo 固定翼连续穿过 3 层障碍并**精准抵达终点中心（`< 10 m`）**，**全程零碰撞、最小安全裕度 `6.68 m`**。
+
+![3D Obstacle Avoidance Result](traj_planning_3d/obstacle_avoidance_result.png)
+
+---
+
 ## 📁 仓库目录结构
 
 ```text
@@ -35,6 +53,7 @@ Fixwing/
 ├── 启动固定翼仿真_连Windows_QGC.bat               # 一键启动 PX4 + Gazebo Harmonic (无头模式)
 ├── 启动ROS2_Offboard测试.bat                     # 一键启动 ROS 2 S 弯 Offboard 控制测试
 ├── 启动JSBSim_ONNX跨域实飞.bat                   # 一键运行 JSBSim ONNX 策略接管 PX4 实飞
+├── 启动3D避障轨迹规划实飞.bat                     # 一键运行 PX4 三维密集障碍物避障实飞
 ├── fixwing_offboard_node.py                      # ROS 2 双模式（姿态/航点）固定翼 Offboard 模板
 ├── run_cessna_flight.py                          # MAVLink 自动起飞、盘旋与遥测录制脚本
 ├── render_cessna_video.py                        # PX4 自主起飞盘旋 3D 视频/动图渲染脚本
@@ -46,6 +65,16 @@ Fixwing/
 │   ├── policy_jsbsim_fixwing.onnx                # 导出的 ONNX 策略模型（可直接部署至 Jetson）
 │   ├── ppo_jsbsim_fixwing.zip                    # Stable-Baselines3 PPO 训练权重
 │   └── rl_training_eval.png                      # JSBSim 6-DOF ONNX 策略评估图
+├── air_combat_1v1/
+│   ├── jsbsim_1v1_combat_env.py                  # 双机 JSBSim 6-DOF F-16 1v1 空战对抗环境
+│   ├── train_1v1_ppo.py                          # 1v1 空战 PPO 训练与 ONNX 导出脚本
+│   ├── render_1v1_dogfight_demo.py               # 双机 3D 缠斗仿真与 MP4/GIF 渲染脚本
+│   ├── policy_1v1_f16.onnx                       # 导出的 F-16 1v1 空战 ONNX 模型
+│   └── dogfight_1v1_demo.gif / .mp4 / _eval.png  # 1v1 空战 3D 动图、高清视频与评估图
+├── traj_planning_3d/
+│   ├── ros2_3d_obstacle_planner_node.py          # ROS 2 三维障碍物走廊避障规划与跟踪节点
+│   ├── plot_obstacle_flight.py                   # 3D 避障轨迹与安全裕度绘图脚本
+│   └── obstacle_avoidance_result.png             # PX4 实飞 3D 避障评估图
 └── *.csv / *.png / *.gif / *.mp4                 # 实测飞行遥测日志与可视化成果
 ```
 
