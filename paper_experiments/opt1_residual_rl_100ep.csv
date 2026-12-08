@@ -1,0 +1,5 @@
+Method,Episodes,Delay_s,Win_Rate,Mean_ATA_deg,Max_Lock_s,p_vs_Lead_Win
+PurePursuit,100,0.4,55.0%,35.75 ± 10.37,1.52 ± 1.10,1.504e-01
+LeadPursuit,100,0.4,65.0%,34.71 ± 7.97,1.68 ± 1.07,-
+Pure RL v2,100,0.4,14.0%,34.47 ± 5.15,0.42 ± 0.88,3.654e-15
+Lead+ResidualRL,100,0.4,73.0%,31.67 ± 7.72,1.85 ± 0.97,2.233e-01

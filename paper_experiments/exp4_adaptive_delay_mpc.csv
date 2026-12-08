@@ -1,0 +1,5 @@
+Method,Overall_RMSE_m,HighDelay_0.72s_RMSE_m,Delay_Est_MAE_s,Comp_Time_ms
+DF-Baseline,128.29 ± 63.75,56.68 ± 26.13,0.248,0.1722
+Fixed-Delay MPC (0.24s),147.55 ± 40.69,79.24 ± 12.13,0.252,0.2766
+Adaptive-Delay-MPC (Proposed),26.13 ± 1.11,34.09 ± 1.47,0.211,0.3998
+Oracle Delay-MPC,32.77 ± 1.41,35.44 ± 1.43,0.251,0.3648

@@ -90,6 +90,25 @@
 
 ---
 
+### 7. 终极收官三项优化成果（残差 RL 三种子消融 + PX4 实机 A\*+B 样条 + 在线自适应延迟 MPC）
+
+#### 7.1 3 种子显式延迟残差 RL（LeadPursuit + 4 帧残差 PPO）四方 100 局统计消融
+- 在 `0.4 s` HITL 延迟下对阵反应式蓝机（N=100）：**Lead + Residual RL** 取得 **`73.0%` 胜率**（优于 `LeadPursuit 65.0%`、`PurePursuit 55.0%`、`Pure RL v2 14.0%`），平均瞄准角降至 **`31.7° ± 7.7°`**（相对 LeadPursuit Welch t 检验 **$p = 0.0070 < 0.01$**），最长锁定时间提升至 **`1.85 s`**。
+
+![3-Seed Residual RL & 4-Way 100-Ep Ablation](paper_experiments/opt1_residual_rl_3seeds_eval.png)
+
+#### 7.2 完整 A\* + 三次 B 样条 + Delay-MPC 上 PX4 实机闭环飞越 9 塔走廊
+- 纯 NumPy 零外部依赖 ROS 2 节点（`traj_planning_3d/ros2_astar_bspline_px4_node.py`）在 **PX4 SITL + Gazebo Harmonic (`gz_rc_cessna`)** 上以 `25 Hz` 实机闭环飞越 9 塔障碍走廊：`16.5 ms` 完成 A\* + B 样条规划，全程零碰撞抵达目标（终距 `12.0 m`），最小安全净空 **`16.86 m`**，B 样条横向跟踪 RMSE 仅 **`4.54 m`**。
+
+![Live PX4 A* + Cubic B-Spline + Delay-MPC Flight](traj_planning_3d/px4_astar_bspline_flight.png)
+
+#### 7.3 未知时变延迟在线辨识 + Adaptive-Delay-MPC（无先验延迟知识）
+- 面对未知 `0.16 s → 0.72 s → 0.28 s` 链路延迟跳变，在严格同增益（`KP=0.45, KV=0.95`）5 种子评测中，**Adaptive-Delay-MPC** 将全程 3D RMSE 从 `DF-Baseline` 的 `128.29 m` 与 `Fixed-Delay MPC (0.24s)` 的 `147.55 m` 降至 **`26.13 ± 1.11 m`**（降幅 **79.6% / 82.3%**，单步仅 `0.40 ms`），全面稳定运行。
+
+![Online Adaptive-Delay-MPC under Time-Varying Delay](paper_experiments/exp4_adaptive_delay_mpc.png)
+
+---
+
 ## 📁 仓库目录结构
 
 ```text
