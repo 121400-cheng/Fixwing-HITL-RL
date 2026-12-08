@@ -1,0 +1,4 @@
+Policy,Episodes,Delay_s,Win_Rate,Loss_Rate,Mean_ATA_deg,Max_Lock_s,p_vs_PurePursuit_ATA
+PurePursuit,100,0.4,68.0%,0.0%,36.07 ± 8.68,1.75 ± 1.01,-
+LeadPursuit,100,0.4,72.0%,0.0%,36.26 ± 9.02,1.84 ± 0.98,8.85e-01
+Pure RL v2 (PFSP+4F),100,0.4,20.0%,0.0%,34.62 ± 5.68,0.52 ± 0.97,1.66e-01
