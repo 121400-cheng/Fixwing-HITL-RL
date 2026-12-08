@@ -45,6 +45,24 @@
 
 ---
 
+### 5. 论文级定量对比与消融实验（`paper_experiments/`）
+
+#### 实验一：0.6 s 随机延迟 + 5 m/s 侧风下三维轨迹跟踪消融对比（NND vs. NSD vs. GD-DF）
+- 在 JSBSim 6-DOF 固定翼上跨 4 组随机系统延迟（`0.0 / 0.2 / 0.4 / 0.6 s`）对比 **Baseline DF (NND)**、**固定前瞻 (NSD)** 与 **高斯分布式延迟补偿 + 抗风向量场 (GD-DF)**：在 `0.6 s` 延迟下 **GD-DF 降低 11.6% 三维位置 RMSE**，并在全延迟区间稳定领先。
+
+![Exp 1 3-Way Ablation Animation](paper_experiments/exp1_ablation_demo.gif)
+
+![Exp 1 Delay and Wind Ablation](paper_experiments/exp1_delay_wind_comparison.png)
+
+#### 实验二：理想 SITL vs. 0.6 s 延迟 HITL 下 1v1 空战决策分屏对比（144 局统计评测）
+- 在双 F-16 6-DOF 环境下开展 24 随机初始态势 × 3 算法 × 2 延迟工况统计评测：**PPO-DR (ONNX)** 在 SITL 胜率达 **95.8%**，在 `0.6 s` HITL 延迟下保持 **91.7% 胜率**与最低平均瞄准角 ATA（`33.2°`），单步推理仅 **`0.106 ms`**。
+
+![Exp 2 Split-Screen 1v1 Combat Animation](paper_experiments/exp2_combat_ablation_demo.gif)
+
+![Exp 2 1v1 Combat Benchmark](paper_experiments/exp2_combat_benchmark.png)
+
+---
+
 ## 📁 仓库目录结构
 
 ```text
