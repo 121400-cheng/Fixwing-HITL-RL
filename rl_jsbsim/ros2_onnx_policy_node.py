@@ -21,6 +21,7 @@ from px4_msgs.msg import (
     VehicleCommand,
     VehicleLocalPosition,
     VehicleAttitude,
+    VehicleStatus,
 )
 
 
@@ -68,17 +69,22 @@ class Ros2OnnxPolicyNode(Node):
 
         self.local_pos = None
         self.attitude = None
+        self.vehicle_status = None
         self.create_subscription(VehicleLocalPosition, "/fmu/out/vehicle_local_position_v1", self._pos_cb, qos)
         self.create_subscription(VehicleAttitude, "/fmu/out/vehicle_attitude", self._att_cb, qos)
+        self.create_subscription(VehicleStatus, "/fmu/out/vehicle_status_v1", self._status_cb, qos)
 
         self.targets = None
         self.t_idx = 0
         self.captured_count = 0
-        self.start_wall = time.time()
+        self.start_time = time.monotonic()
         self.ticks = 0
         self.prev_yaw = 0.0
         self.log_rows = []
-        self.done = False
+        self.hold_requested_at = None
+        self.hold_status_timestamp = 0
+        self.next_hold_request = 0.0
+        self.exit_code = 0
         self.infer_times_ms = []
 
         self.timer = self.create_timer(0.05, self.step_cb)  # 20 Hz
@@ -89,14 +95,17 @@ class Ros2OnnxPolicyNode(Node):
     def _att_cb(self, msg):
         self.attitude = msg
 
+    def _status_cb(self, msg):
+        self.vehicle_status = msg
+
     def _now_us(self):
         return int(self.get_clock().now().nanoseconds / 1000)
 
-    def send_cmd(self, cmd, p1=0.0, p2=0.0):
+    def send_cmd(self, cmd, p1=0.0, p2=0.0, p3=0.0):
         m = VehicleCommand()
         m.timestamp = self._now_us()
         m.command = cmd
-        m.param1, m.param2 = float(p1), float(p2)
+        m.param1, m.param2, m.param3 = float(p1), float(p2), float(p3)
         m.target_system = m.target_component = m.source_system = m.source_component = 1
         m.from_external = True
         self.cmd_pub.publish(m)
@@ -129,15 +138,37 @@ class Ros2OnnxPolicyNode(Node):
             f"Targets captured={self.captured_count} | Avg ONNX infer={avg_ms:.3f} ms"
         )
 
+    def _hold_handoff_complete(self, elapsed):
+        status = self.vehicle_status
+        if self.hold_requested_at is None:
+            self.hold_requested_at = elapsed
+            if status is not None:
+                self.hold_status_timestamp = status.timestamp
+            self.get_logger().info("ONNX demo finished. Requesting PX4 Hold (Loiter).")
+
+        if (status is not None and status.timestamp > self.hold_status_timestamp
+                and status.nav_state == VehicleStatus.NAVIGATION_STATE_AUTO_LOITER
+                and not status.failsafe):
+            self.get_logger().info("PX4 confirmed Hold (Loiter). Stopping Offboard stream.")
+            return True
+
+        if elapsed - self.hold_requested_at >= 3.0:
+            self.exit_code = 1
+            self.get_logger().error("PX4 did not confirm Hold within 3 seconds. Check the flight mode in QGroundControl.")
+            return True
+
+        if elapsed >= self.next_hold_request:
+            # PX4 custom mode: enabled (1), AUTO (4), LOITER (3).
+            self.send_cmd(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, 1.0, 4.0, 3.0)
+            self.next_hold_request = elapsed + 0.5
+        return False
+
     def step_cb(self):
-        elapsed = time.time() - self.start_wall
-        if elapsed > self.duration:
-            if not self.done:
-                self.done = True
-                self.get_logger().info("Sim-to-PX4 ONNX flight complete -> switching back to HOLD (Loiter).")
-                self.send_cmd(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, 1.0, 4.0)
-                self.save_log()
-                rclpy.shutdown()
+        elapsed = time.monotonic() - self.start_time
+        demo_finished = elapsed >= self.duration
+        if demo_finished and self._hold_handoff_complete(elapsed):
+            self.save_log()
+            rclpy.shutdown()
             return
 
         hb = OffboardControlMode()
@@ -196,7 +227,8 @@ class Ros2OnnxPolicyNode(Node):
 
         t0 = time.perf_counter()
         action = self.sess.run(["action"], {"obs": obs})[0][0]
-        self.infer_times_ms.append((time.perf_counter() - t0) * 1000.0)
+        if not demo_finished:
+            self.infer_times_ms.append((time.perf_counter() - t0) * 1000.0)
 
         cmd_roll = float(action[0]) * math.radians(32.0)
         cmd_pitch = float(action[1]) * math.radians(14.0)
@@ -212,6 +244,9 @@ class Ros2OnnxPolicyNode(Node):
         sp.q_d = euler_to_quat_frd(cmd_roll, cmd_pitch, yaw)
         sp.thrust_body = [cmd_thr, 0.0, 0.0]
         self.att_pub.publish(sp)
+
+        if demo_finished:
+            return
 
         self.ticks += 1
         if self.ticks == 30:
@@ -250,7 +285,8 @@ def main():
         if rclpy.ok():
             node.destroy_node()
             rclpy.shutdown()
+    return node.exit_code
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

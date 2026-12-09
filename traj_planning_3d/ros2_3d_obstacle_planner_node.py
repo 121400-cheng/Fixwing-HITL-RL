@@ -23,6 +23,7 @@ from px4_msgs.msg import (
     VehicleCommand,
     VehicleLocalPosition,
     VehicleAttitude,
+    VehicleStatus,
 )
 
 G = 9.81
@@ -71,17 +72,24 @@ class ObstaclePlannerNode(Node):
 
         self.local_pos = None
         self.attitude = None
+        self.vehicle_status = None
         self.create_subscription(VehicleLocalPosition, "/fmu/out/vehicle_local_position_v1", self._pos_cb, qos)
         self.create_subscription(VehicleAttitude, "/fmu/out/vehicle_attitude", self._att_cb, qos)
+        self.create_subscription(VehicleStatus, "/fmu/out/vehicle_status_v1", self._status_cb, qos)
 
         self.initialized = False
         self.origin_en = np.zeros(2)
         self.goal_enu = np.zeros(3)
         self.obstacles = []  # list of (e, n, radius, height) in relative ENU frame
-        self.start_wall = time.time()
+        self.start_time = time.monotonic()
         self.ticks = 0
         self.log_rows = []
-        self.done = False
+        self.last_setpoint = None
+        self.finish_reason = None
+        self.hold_requested_at = None
+        self.hold_status_timestamp = 0
+        self.next_hold_request = 0.0
+        self.exit_code = 0
         self.min_clearance_overall = 999.0
 
         self.timer = self.create_timer(0.04, self.step_cb)  # 25 Hz
@@ -92,14 +100,17 @@ class ObstaclePlannerNode(Node):
     def _att_cb(self, msg):
         self.attitude = msg
 
+    def _status_cb(self, msg):
+        self.vehicle_status = msg
+
     def _now_us(self):
         return int(self.get_clock().now().nanoseconds / 1000)
 
-    def send_cmd(self, cmd, p1=0.0, p2=0.0):
+    def send_cmd(self, cmd, p1=0.0, p2=0.0, p3=0.0):
         m = VehicleCommand()
         m.timestamp = self._now_us()
         m.command = cmd
-        m.param1, m.param2 = float(p1), float(p2)
+        m.param1, m.param2, m.param3 = float(p1), float(p2), float(p3)
         m.target_system = m.target_component = m.source_system = m.source_component = 1
         m.from_external = True
         self.cmd_pub.publish(m)
@@ -195,16 +206,19 @@ class ObstaclePlannerNode(Node):
             f"Overall Min Obstacle Clearance = {self.min_clearance_overall:.2f} m"
         )
 
-    def step_cb(self):
-        elapsed = time.time() - self.start_wall
-        if elapsed > self.max_duration:
-            self._finish("Max duration reached")
-            return
-
+    def _publish_heartbeat(self):
         hb = OffboardControlMode()
         hb.timestamp = self._now_us()
         hb.attitude = True
         self.offboard_pub.publish(hb)
+
+    def step_cb(self):
+        elapsed = time.monotonic() - self.start_time
+        if self.finish_reason is not None or elapsed >= self.max_duration:
+            self._finish(self.finish_reason or "Max duration reached", elapsed)
+            return
+
+        self._publish_heartbeat()
 
         if self.local_pos is None or self.attitude is None:
             return
@@ -223,7 +237,7 @@ class ObstaclePlannerNode(Node):
         self.min_clearance_overall = min(self.min_clearance_overall, min_clear)
 
         if dist_goal < 10.0 and elapsed > 5.0:
-            self._finish(f"Goal reached! (dist={dist_goal:.1f}m, min_clearance={self.min_clearance_overall:.1f}m)")
+            self._finish(f"Goal reached! (dist={dist_goal:.1f}m, min_clearance={self.min_clearance_overall:.1f}m)", elapsed)
             return
 
         # Differential-flatness coordinated-turn roll law: tan(phi) = V * psi_dot / g
@@ -241,6 +255,7 @@ class ObstaclePlannerNode(Node):
         sp.q_d = euler_to_quat_frd(cmd_roll, cmd_pitch, yaw)
         sp.thrust_body = [cmd_thr, 0.0, 0.0]
         self.att_pub.publish(sp)
+        self.last_setpoint = sp
 
         self.ticks += 1
         if self.ticks == 30:
@@ -260,13 +275,38 @@ class ObstaclePlannerNode(Node):
                 f"Alt={alt:5.1f}m | Roll={math.degrees(roll):+5.1f}° (cmd {math.degrees(cmd_roll):+5.1f}°)"
             )
 
-    def _finish(self, reason: str):
-        if not self.done:
-            self.done = True
-            self.get_logger().info(f"{reason} -> switching back to HOLD (Loiter).")
-            self.send_cmd(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, 1.0, 4.0)
+    def _finish(self, reason: str, elapsed: float):
+        status = self.vehicle_status
+        if self.hold_requested_at is None:
+            self.finish_reason = reason
+            self.hold_requested_at = elapsed
+            if status is not None:
+                self.hold_status_timestamp = status.timestamp
+            self.get_logger().info(f"{reason}. Requesting PX4 Hold (Loiter).")
+
+        if (status is not None and status.timestamp > self.hold_status_timestamp
+                and status.nav_state == VehicleStatus.NAVIGATION_STATE_AUTO_LOITER
+                and not status.failsafe):
+            self.get_logger().info("PX4 confirmed Hold (Loiter). Stopping Offboard stream.")
             self.save_log()
             rclpy.shutdown()
+            return
+
+        if elapsed - self.hold_requested_at >= 3.0:
+            self.exit_code = 1
+            self.get_logger().error("PX4 did not confirm Hold within 3 seconds. Check the flight mode in QGroundControl.")
+            self.save_log()
+            rclpy.shutdown()
+            return
+
+        if elapsed >= self.next_hold_request:
+            # PX4 custom mode: enabled (1), AUTO (4), LOITER (3).
+            self.send_cmd(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, 1.0, 4.0, 3.0)
+            self.next_hold_request = elapsed + 0.5
+        self._publish_heartbeat()
+        if self.last_setpoint is not None:
+            self.last_setpoint.timestamp = self._now_us()
+            self.att_pub.publish(self.last_setpoint)
 
 
 def main():
@@ -285,7 +325,8 @@ def main():
         if rclpy.ok():
             node.destroy_node()
             rclpy.shutdown()
+    return node.exit_code
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

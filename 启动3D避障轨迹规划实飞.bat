@@ -1,10 +1,22 @@
 @echo off
+setlocal
 title ROS 2 3D Obstacle Avoidance Flight (PX4 Offboard)
-echo ============================================================
-echo   ROS 2 3D Cluttered Obstacle Avoidance Flight (PX4)
-echo ============================================================
-wsl -d Ubuntu -u zhu -- bash -c "pgrep -x MicroXRCEAgent >/dev/null || nohup MicroXRCEAgent udp4 -p 8888 >/tmp/uxrce_agent.log 2>&1 &"
-timeout /t 1 /nobreak >nul
-wsl -d Ubuntu -u zhu -- bash -c "source /opt/ros/jazzy/setup.bash; source ~/fixwing_ws/install/setup.bash; python3 /mnt/d/Fixwing/traj_planning_3d/ros2_3d_obstacle_planner_node.py --duration 60"
-python d:\Fixwing\traj_planning_3d\plot_obstacle_flight.py
+set "RUN_ID="
+for /f %%I in ('powershell.exe -NoProfile -Command "[guid]::NewGuid().Guid"') do set "RUN_ID=%%I"
+if not defined RUN_ID (
+    echo Cannot create a run identifier. 1>&2
+    exit /b 1
+)
+
+echo Confirm gz_rc_cessna is airborne in QGroundControl before launching.
+wsl.exe -d Ubuntu -u zhu --cd /mnt/d/Fixwing -- bash tools/fixwing_sitl.sh launch obstacle "%RUN_ID%"
+set "RESULT=%ERRORLEVEL%"
+if not "%RESULT%"=="0" goto finished
+
+python "%~dp0traj_planning_3d\plot_obstacle_flight.py" --out-dir "%~dp0.fixwing-runs\%RUN_ID%"
+set "RESULT=%ERRORLEVEL%"
+
+:finished
+if not "%RESULT%"=="0" echo 3D obstacle run failed with exit code %RESULT%. 1>&2
 pause
+exit /b %RESULT%

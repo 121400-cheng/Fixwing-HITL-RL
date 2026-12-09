@@ -10,6 +10,9 @@ __pycache__/
 .venv/
 venv/
 
+# Per-run SITL logs and plots
+/.fixwing-runs/
+
 # Temporary Office / Editor files
 ~$*.docx
 ~$*.xlsx

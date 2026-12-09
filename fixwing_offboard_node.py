@@ -28,6 +28,7 @@ from px4_msgs.msg import (
     VehicleCommand,
     VehicleLocalPosition,
     VehicleAttitude,
+    VehicleStatus,
 )
 
 
@@ -95,6 +96,7 @@ class FixedWingOffboardNode(Node):
         # Subscribers (subscribe to both standard and _v1 versioned topic names for PX4 v1.15-v1.17 compat)
         self.local_pos = None
         self.attitude = None
+        self.vehicle_status = None
         self.create_subscription(
             VehicleLocalPosition, "/fmu/out/vehicle_local_position", self._pos_cb, qos_profile
         )
@@ -104,14 +106,23 @@ class FixedWingOffboardNode(Node):
         self.create_subscription(
             VehicleAttitude, "/fmu/out/vehicle_attitude", self._att_cb, qos_profile
         )
+        self.create_subscription(
+            VehicleStatus, "/fmu/out/vehicle_status", self._status_cb, qos_profile
+        )
+        self.create_subscription(
+            VehicleStatus, "/fmu/out/vehicle_status_v1", self._status_cb, qos_profile
+        )
 
         # State tracking
-        self.start_wall = time.time()
+        self.start_time = time.monotonic()
         self.offboard_engaged = False
         self.setpoint_counter = 0
         self.target_alt = 50.0  # meters AGL
         self.log_rows = []
-        self.done = False
+        self.hold_requested_at = None
+        self.hold_status_timestamp = 0
+        self.next_hold_request = 0.0
+        self.exit_code = 0
 
         # Waypoints for position mode (N, E, D in NED frame)
         self.waypoints = [
@@ -134,15 +145,19 @@ class FixedWingOffboardNode(Node):
     def _att_cb(self, msg: VehicleAttitude):
         self.attitude = msg
 
+    def _status_cb(self, msg: VehicleStatus):
+        self.vehicle_status = msg
+
     def _now_us(self) -> int:
         return int(self.get_clock().now().nanoseconds / 1000)
 
-    def send_vehicle_command(self, command: int, param1=0.0, param2=0.0):
+    def send_vehicle_command(self, command: int, param1=0.0, param2=0.0, param3=0.0):
         msg = VehicleCommand()
         msg.timestamp = self._now_us()
         msg.command = command
         msg.param1 = float(param1)
         msg.param2 = float(param2)
+        msg.param3 = float(param3)
         msg.target_system = 1
         msg.target_component = 1
         msg.source_system = 1
@@ -160,17 +175,37 @@ class FixedWingOffboardNode(Node):
         msg.body_rate = False
         self.offboard_mode_pub.publish(msg)
 
-    def control_loop(self):
-        elapsed = time.time() - self.start_wall
+    def hold_handoff_complete(self, elapsed: float) -> bool:
+        status = self.vehicle_status
+        if self.hold_requested_at is None:
+            self.hold_requested_at = elapsed
+            if status is not None:
+                self.hold_status_timestamp = status.timestamp
+            self.get_logger().info("Demo finished. Requesting PX4 Hold (Loiter).")
 
-        if elapsed > self.duration:
-            if not self.done:
-                self.done = True
-                # Safely return to HOLD (Loiter) mode before exiting
-                self.get_logger().info("Demo finished -> switching back to HOLD (Loiter) mode.")
-                self.send_vehicle_command(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, 1.0, 4.0)
-                self.save_log()
-                rclpy.shutdown()
+        if (status is not None and status.timestamp > self.hold_status_timestamp
+                and status.nav_state == VehicleStatus.NAVIGATION_STATE_AUTO_LOITER
+                and not status.failsafe):
+            self.get_logger().info("PX4 confirmed Hold (Loiter). Stopping Offboard stream.")
+            return True
+
+        if elapsed - self.hold_requested_at >= 3.0:
+            self.exit_code = 1
+            self.get_logger().error("PX4 did not confirm Hold within 3 seconds. Check the flight mode in QGroundControl.")
+            return True
+
+        if elapsed >= self.next_hold_request:
+            # PX4 custom mode: enabled (1), AUTO (4), LOITER (3).
+            self.send_vehicle_command(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, 1.0, 4.0, 3.0)
+            self.next_hold_request = elapsed + 0.5
+        return False
+
+    def control_loop(self):
+        elapsed = time.monotonic() - self.start_time
+        demo_finished = elapsed >= self.duration
+        if demo_finished and self.hold_handoff_complete(elapsed):
+            self.save_log()
+            rclpy.shutdown()
             return
 
         # 1) Always publish OffboardControlMode heartbeat
@@ -228,6 +263,9 @@ class FixedWingOffboardNode(Node):
             sp.yaw = float("nan")
             self.traj_sp_pub.publish(sp)
 
+        if demo_finished:
+            return
+
         # 3) After 1.5s of setpoints (38 ticks at 25 Hz), switch PX4 into Offboard mode
         self.setpoint_counter += 1
         if self.setpoint_counter == 38 and not self.offboard_engaged:
@@ -279,7 +317,8 @@ def main():
         if rclpy.ok():
             node.destroy_node()
             rclpy.shutdown()
+    return node.exit_code
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

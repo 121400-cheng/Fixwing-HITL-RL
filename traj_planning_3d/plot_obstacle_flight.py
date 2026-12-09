@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """Plot 3D Cluttered Obstacle Avoidance Flight Results (PX4 + ROS 2)."""
-import os
+import argparse
 import csv
+from pathlib import Path
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
@@ -9,12 +10,6 @@ import matplotlib.pyplot as plt
 
 plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
-
-DIR = r"d:\Fixwing\traj_planning_3d"
-OBS_CSV = os.path.join(DIR, "obstacles_scene.csv")
-LOG_CSV = os.path.join(DIR, "obstacle_flight_log.csv")
-OUT_PNG = os.path.join(DIR, "obstacle_avoidance_result.png")
-
 
 def draw_cylinder(ax, cx, cy, r, h, color="#64748B", alpha=0.45):
     z = np.linspace(0, h, 8)
@@ -26,16 +21,28 @@ def draw_cylinder(ax, cx, cy, r, h, color="#64748B", alpha=0.45):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out-dir", type=Path, default=Path(__file__).resolve().parent)
+    directory = parser.parse_args().out_dir
+    scene_path = directory / "obstacles_scene.csv"
+    log_path = directory / "obstacle_flight_log.csv"
+    figure_path = directory / "obstacle_avoidance_result.png"
+    if not scene_path.is_file() or not log_path.is_file():
+        parser.error(f"Missing flight or scene CSV in {directory}")
+
     obs_list = []
     goal = None
-    with open(OBS_CSV, "r", encoding="utf-8") as f:
+    with scene_path.open(encoding="utf-8") as f:
         for row in csv.DictReader(f):
             if row["type"] == "goal":
                 goal = (float(row["east"]), float(row["north"]), float(row["height_or_alt"]))
             else:
                 obs_list.append((float(row["east"]), float(row["north"]), float(row["radius"]), float(row["height_or_alt"])))
 
-    rows = list(csv.DictReader(open(LOG_CSV, "r", encoding="utf-8")))
+    with log_path.open(encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    if not rows:
+        parser.error(f"No flight samples in {log_path}")
     t = np.array([float(r["t"]) for r in rows])
     e = np.array([float(r["east"]) for r in rows])
     n = np.array([float(r["north"]) for r in rows])
@@ -88,9 +95,9 @@ def main():
     ax3.legend(loc="upper left", fontsize=7.8)
 
     plt.tight_layout()
-    plt.savefig(OUT_PNG, dpi=200)
+    plt.savefig(figure_path, dpi=200)
     plt.close(fig)
-    print(f"[Obstacle Plot] Saved {OUT_PNG} (min_clearance={min_c:.2f}m)")
+    print(f"[Obstacle Plot] Saved {figure_path} (min_clearance={min_c:.2f}m)")
 
 
 if __name__ == "__main__":

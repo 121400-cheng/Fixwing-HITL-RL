@@ -169,10 +169,46 @@ pip install -r requirements.txt
 ```
 地面站请从 [QGroundControl 官网](https://docs.qgroundcontrol.com/master/en/qgc-user-guide/getting_started/download_and_install.html) 下载安装 Windows 版本。
 
-### 2. 启动第一阶段 PX4 + Gazebo 仿真与 QGC 联调
-1. 双击运行 `启动固定翼仿真_连Windows_QGC.bat`；
-2. 打开 Windows 版 QGroundControl，在 `Application Settings -> Comm Links` 添加 UDP 链接指向窗口打印的 `<WSL2_IP>:18570`，连接并点击 **Takeoff** 起飞盘旋；
-3. 飞机在空中稳定盘旋后，双击 `启动ROS2_Offboard测试.bat` 验证 ROS 2 Offboard 接管。
+### 2. 准备 WSL2/Jazzy 的 PX4 通信环境
+
+在 WSL `Ubuntu` 的 `zhu` 用户下，从 `/mnt/d/Fixwing` 运行以下准备命令。它们针对现有的 PX4 SITL 构建 `7d8e79c49d7…`，在 `~/.local/share/fixwing-sitl` 下生成配套的 `px4_msgs` overlay 与 Agent 2.4.3。
+
+```bash
+bash tools/fixwing_sitl.sh prepare-overlay
+bash tools/fixwing_sitl.sh prepare-agent
+```
+
+通信验收需先有 `gz_rc_cessna` SITL 与兼容 Agent 运行。经人工安排启动 SITL 后，可以在 WSL 的独立终端运行私有 Agent：
+
+```bash
+prefix="$HOME/.local/share/fixwing-sitl/agent-2.4.3"
+LD_LIBRARY_PATH="$prefix/lib:$prefix/lib64:/opt/ros/jazzy/lib" "$prefix/bin/MicroXRCEAgent" udp4 -p 8888
+```
+
+用 Windows 的 `检查ROS2_SITL通信.bat`（或 WSL 的 `bash tools/fixwing_sitl.sh check`）分别确认 UDP 监听者、PX4 XRCE 会话和 ROS 2 实际收到的 PX4 样本。该检查只订阅，输出 Domain、RMW 和端点 QoS。已有私有 Agent 2.4.3 时，可在 WSL 中通过 `FIXWING_AGENT` 指定其绝对可执行文件路径。
+
+通信通过后，在 Windows QGroundControl 的 Comm Links 中连接仿真启动器显示的 `<WSL2_IP>:18570`，确认模型已起飞并稳定盘旋，再运行单个 ROS 2 控制 BAT。各演示使用同一把控制进程锁。3D 避障的 CSV 与绘图写入 `.fixwing-runs/<运行ID>/`。
+
+Humble A* + B 样条演示使用 Ubuntu 22.04 中独立的 `px4_msgs` 安装目录，按当前 PX4 SITL 固件源码编译，并通过 UDPv4 与 Ubuntu 中的 DDS Agent 通信。首次准备或重新编译时，在 Windows PowerShell 执行第一条命令。仿真运行后，用第二条命令确认 Humble 实际收到位置、姿态和飞控状态，再双击 `启动Humble_A星B样条避障实飞.bat`。
+
+```powershell
+wsl.exe -d Ubuntu -u zhu --cd /mnt/d/Fixwing --exec bash tools/fixwing_sitl.sh prepare-humble-overlay
+wsl.exe -d Ubuntu -u zhu --cd /mnt/d/Fixwing --exec bash tools/fixwing_sitl.sh check-humble
+```
+
+正常结束时，等待终端显示 `PX4 confirmed Hold (Loiter)`。Humble 演示的 CSV 默认写入 `traj_planning_3d/`，也可向该 BAT 传入一个新的运行 UUID，将输出保存到 `.fixwing-runs/<运行ID>/`。
+
+A* 节点检查位置和姿态的采样时间是否持续前进。反馈过期或无效时，节点停止发送 Offboard 心跳和姿态指令。飞控状态仍可读时，节点请求常规 Hold。节点突然退出或 DDS 中断时，由 PX4 的 Offboard 失联策略决定回退模式。恢复反馈后须重新启动演示才能再次接管。
+
+A* 演示会打开或复用 Gazebo 三维窗口。红色柱体表示规划用障碍物，青色虚线表示当前规划路径，金色实线表示飞机实际飞过的轨迹，紫色机形标记指示飞机的位置和航向，绿色球体表示目标。摄像机会在演示开始时对准走廊。飞机进入目标点水平 5 米范围后，会把绿色目标点作为 Hold 盘旋圆心发给 PX4，并确认飞控采用了该圆心。演示超时仍回到常规 Hold，默认时限为 65 秒。结束后保留障碍柱、轨迹和标出实际航迹终点的金色球体，便于查看。
+
+### 改完 A* 代码后复测
+
+1. 启动固定翼 Gazebo 仿真，在 QGroundControl 里让 Cessna 起飞并进入空中 Hold。
+2. 双击 `一键复测Humble_A星B样条_Gazebo.bat`。按顺序飞两轮无风、四个方向的 2.5 m/s 风和一轮在线重规划专项。每次从当前 Hold 接管，起始航向和相对横风分量会写入报告。
+3. 查看窗口里的 `PASS` 或 `FAIL`，以及它打印的 `.fixwing-runs/astar-regression-…/matrix.csv` 路径。同目录保存各轮终端日志、PX4 位置与模式记录及障碍物场景。脚本以 PX4 上报的模式生效时间计算实际切入 Hold 的水平距离，并检查进场至 Hold 第一整圈的最小水平净距、盘旋圆心及遥测完整性。
+
+只想跑部分工况时，可在 PowerShell 执行 `& '.\一键复测Humble_A星B样条_Gazebo.bat' calm-1 replan`。全部通过返回退出码 0。工况失败或验收数据缺失返回非零退出码。
 
 ### 3. 运行第二阶段 JSBSim RL 训练与 Sim-to-PX4 跨域实飞
 ```bash
