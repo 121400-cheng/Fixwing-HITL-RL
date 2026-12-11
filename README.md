@@ -219,8 +219,20 @@ python rl_jsbsim/train_ppo_and_export.py
 
 ---
 
-## 🛠️ 后续阶段（HITL 硬件在环迁移）
-待 **Pixhawk / CUAV 飞控板 + NVIDIA Jetson Orin + X-Plane** 到位后：
-1. 将 `rl_jsbsim/ros2_onnx_policy_node.py` 与 `policy_jsbsim_fixwing.onnx` 直接拷贝至 Jetson；
-2. 飞控开启 `SYS_HITL=1` 并通过 `TELEM2` 硬件串口（`921600 bps`）直连 Jetson；
-3. Jetson 上将通信桥改为 `MicroXRCEAgent serial --dev /dev/ttyTHS1 -b 921600`，算法代码零修改即可切换为半实物仿真。
+## 固定翼实体飞控台架
+
+推荐配置为现有 Windows 电脑、Holybro Pixhawk 6C 标准版和 Jetson Orin NX 16GB。现有 Cessna Gazebo 批跑验证障碍柱和侧风场景。实体飞控用固定翼 SIH 实验验证状态反馈、指令响应和 Hold 交接。SIH 的固定翼模型在飞控上运行，Jetson 承担 ROS 2 算法计算。当前锁定的 PX4 提交在 `px4_fmu-v6c_default` 构建中启用了 SIH 和 uXRCE-DDS。PX4 将固定翼 SIH 标为实验性。到货后用 QGC 确认所刷固件提供固定翼 SIH，再验证 ROS 2 通信。[PX4 SIH 文档](https://docs.px4.io/main/en/sim_sih/hardware)
+
+### 对齐固件、消息和启动环境
+
+1. 在 Jetson 上使用 Ubuntu 22.04、ROS 2 Humble 和 ARM64 构建产物。用实体飞控对应的 PX4 源码构建 `px4_msgs`，并用下面的只读命令检查消息版本和字段顺序。变量指向板载固件对应的 PX4 仓库、Git 提交和 ROS 2 安装目录。
+
+   ```bash
+   python3 tools/px4_msgs_overlay.py verify \
+     --firmware-source "$PX4_FIRMWARE_SOURCE" \
+     --firmware-commit "$PX4_FIRMWARE_COMMIT" \
+     --message-dir "$PX4_MSGS_INSTALL/share/px4_msgs/msg"
+   ```
+
+2. 先在台架确认串口设备、波特率、DDS Agent 版本、ROS Domain 和 PX4 话题版本。观察位置、姿态、飞行状态和盘旋设定点后再验证接管与交接。若固件话题后缀或命名空间有差异，按实际端点调整启动配置或 ROS 2 重映射。消息定义有差异时，先对齐 `px4_msgs`。回调使用的字段变化时，再修改该回调。
+3. Windows BAT 和 `tools/fixwing_sitl.sh` 面向当前 WSL 中的 Gazebo SITL。Jetson 台架使用独立的 Linux 启动配置和日志目录，原 Gazebo 回归继续作为软件基线。外部物理引擎接实体飞控属于独立 HITL 集成，需另外验证桥接与机型。[PX4 硬件仿真](https://docs.px4.io/main/en/simulation/hardware) · [PX4 X-Plane 指南](https://docs.px4.io/main/en/sim_xplane/)

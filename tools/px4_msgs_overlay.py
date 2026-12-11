@@ -1,4 +1,4 @@
-"""Stage and verify ROS interfaces against the pinned Fixwing SITL firmware."""
+"""Stage the SITL interfaces or verify an overlay against a PX4 firmware revision."""
 
 import argparse
 from pathlib import Path
@@ -12,7 +12,8 @@ PACKAGING_COMMIT = "e14a9d4dc504420618dc50b1f94063357e543802"
 MESSAGES = (
     "VehicleLocalPosition", "VehicleAttitude", "VehicleAttitudeSetpoint",
     "OffboardControlMode", "TrajectorySetpoint", "VehicleCommand",
-    "VehicleCommandAck", "VehicleStatus",
+    "VehicleCommandAck", "VehicleStatus", "PositionSetpoint", "PositionSetpointTriplet",
+    "TimesyncStatus",
 )
 HOME = Path.home()
 PX4 = HOME / "PX4-Autopilot"
@@ -35,8 +36,8 @@ def check_firmware():
         raise ValueError("PX4 HEAD and the existing SITL build must both match the pinned commit")
 
 
-def firmware_interfaces():
-    paths = git(PX4, "ls-tree", "-r", "--name-only", PX4_COMMIT, "--", "msg", "srv")
+def firmware_interfaces(px4, commit):
+    paths = git(px4, "ls-tree", "-r", "--name-only", commit, "--", "msg", "srv")
     interfaces = {}
     for path in paths.decode().splitlines():
         if re.fullmatch(r"msg/(?:versioned/)?[A-Za-z0-9_]+\.msg|srv/[A-Za-z0-9_]+\.srv", path):
@@ -61,11 +62,11 @@ def schema(data):
     return version, fields
 
 
-def verify(message_dir, interfaces):
+def verify(message_dir, interfaces, px4, commit):
     mismatches = []
     for name in MESSAGES:
         relative = Path("msg") / f"{name}.msg"
-        expected = schema(git(PX4, "show", f"{PX4_COMMIT}:{interfaces[relative]}"))
+        expected = schema(git(px4, "show", f"{commit}:{interfaces[relative]}"))
         actual = schema((message_dir / relative.name).read_bytes())
         matches = actual == expected
         if not matches:
@@ -100,21 +101,35 @@ def stage(interfaces):
             with target.open("xb") as stream:
                 stream.write(contents)
     print(f"Staged {len(interfaces)} firmware interfaces in {package}")
-    verify(package / "msg", interfaces)
+    verify(package / "msg", interfaces, PX4, PX4_COMMIT)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("stage", "verify"))
     parser.add_argument("--message-dir", type=Path)
+    parser.add_argument("--firmware-source", type=Path, help="PX4 source checkout used for the board firmware")
+    parser.add_argument("--firmware-commit", help="Git hash reported by the board firmware")
     args = parser.parse_args()
+    explicit_firmware = args.firmware_source is not None or args.firmware_commit is not None
+    if explicit_firmware and (args.action != "verify" or args.firmware_source is None
+                              or args.firmware_commit is None or args.message_dir is None):
+        parser.error("board verification requires verify, --firmware-source, --firmware-commit and --message-dir")
+    if explicit_firmware and not re.fullmatch(r"[A-Fa-f0-9]{7,40}", args.firmware_commit):
+        parser.error("--firmware-commit must be a hexadecimal PX4 Git hash")
     try:
-        check_firmware()
-        interfaces = firmware_interfaces()
+        if explicit_firmware:
+            px4 = args.firmware_source
+            commit = git(px4, "rev-parse", "--verify", f"{args.firmware_commit}^{{commit}}").decode().strip()
+        else:
+            check_firmware()
+            px4, commit = PX4, PX4_COMMIT
+        interfaces = firmware_interfaces(px4, commit)
         if args.action == "stage":
             stage(interfaces)
         else:
-            verify(args.message_dir or WORKSPACE / "install/px4_msgs/share/px4_msgs/msg", interfaces)
+            print(f"Checking ROS interfaces against PX4 {commit}")
+            verify(args.message_dir or WORKSPACE / "install/px4_msgs/share/px4_msgs/msg", interfaces, px4, commit)
     except (OSError, subprocess.CalledProcessError, KeyError, ValueError) as error:
         print(f"Fixwing interface check: {error}", file=sys.stderr)
         return 1
