@@ -3,31 +3,32 @@
 JSBSim 6-DOF Fixed-Wing Gymnasium Environment (Aligned with PX4 Offboard Interface)
 
 Key Design:
-  - Physics engine: JSBSim 6-DOF nonlinear aerodynamics (supports 'c172p' or 'f16').
-  - Action space (3-dim in [-1, 1]): mapped to PX4-compatible [cmd_roll, cmd_pitch, cmd_throttle].
-    An internal 50 Hz attitude PD inner-loop converts attitude commands to JSBSim control surfaces
-    (aileron, elevator, rudder, throttle), so policies trained here export directly to PX4 Offboard / Jetson!
-  - Observation space (12-dim): ego-heading-frame relative target geometry + ego attitude/speed/climb,
-    directly computable from PX4 /fmu/out/vehicle_local_position_v1 & /fmu/out/vehicle_attitude.
-  - Domain randomization: optional wind gusts and 1-2 step action delay to match HITL latency.
+  - Physics engine: JSBSim 6-DOF nonlinear aerodynamics ('c172p' or 'f16').
+  - Action space (3-dim in [-1, 1]) and the 12-dim observation are produced by
+    ``fixwing_common.fixedwing_obs`` - the SAME code the ROS 2 deployment node uses.
+    Observations are dimensionless (R_ref = V^2 / (g tan(phi_max)), V_cruise), so no
+    coefficient is edited when the policy is flown on gz_rc_cessna.
+  - Decision rate ``POLICY_HZ`` (5 Hz) is shared with the deployment node. An internal
+    50 Hz attitude PD inner loop converts attitude commands to JSBSim surfaces.
+  - Observed speed is ground speed and observed turn rate is the Euler yaw rate, because
+    those are what PX4 ``vehicle_local_position`` / ``vehicle_attitude`` provide.
+  - Domain randomization: wind and 0..N step action delay.
 """
 import math
+import sys
 from collections import deque
+from pathlib import Path
+
 import numpy as np
 import gymnasium as gym
 from gymnasium import spaces
 import jsbsim
 
-FT_TO_M = 0.3048
-M_TO_FT = 1.0 / FT_TO_M
-KT_TO_MPS = 0.514444
-MPS_TO_KT = 1.0 / KT_TO_MPS
-DEG_TO_RAD = math.pi / 180.0
-RAD_TO_DEG = 180.0 / math.pi
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from fixwing_common.geometry import FT_TO_M, M_TO_FT, wrap_pi  # noqa: E402
+from fixwing_common import fixedwing_obs as fo  # noqa: E402
 
-
-def wrap_pi(angle: float) -> float:
-    return (angle + math.pi) % (2.0 * math.pi) - math.pi
+__all__ = ["JSBSimFixedWingEnv", "wrap_pi"]
 
 
 class JSBSimFixedWingEnv(gym.Env):
@@ -37,14 +38,18 @@ class JSBSimFixedWingEnv(gym.Env):
         self,
         aircraft: str = "c172p",
         sim_hz: int = 50,
-        control_hz: int = 5,
+        control_hz: int = fo.POLICY_HZ,
         max_steps: int = 300,
         domain_rand: bool = True,
         max_wind_mps: float = 4.0,
         action_delay_steps: int = 1,
     ):
         super().__init__()
+        if control_hz != fo.POLICY_HZ:
+            raise ValueError(f"control_hz must equal fixedwing_obs.POLICY_HZ={fo.POLICY_HZ} "
+                             "so training and deployment share one decision rate")
         self.aircraft = aircraft
+        self.profile = fo.PROFILES[aircraft]
         self.sim_hz = sim_hz
         self.control_hz = control_hz
         self.substeps = max(1, sim_hz // control_hz)
@@ -55,36 +60,27 @@ class JSBSimFixedWingEnv(gym.Env):
         self.max_wind_mps = max_wind_mps
         self.action_delay_steps = action_delay_steps
 
-        # Aircraft-specific cruise & inner-loop gains
+        # Aircraft-specific trim altitude & inner-loop gains (simulator side only)
         if aircraft == "f16":
             self.cruise_kt = 300.0
             self.init_alt_m = 1500.0
-            self.min_alt_m = 300.0
-            self.max_alt_m = 3500.0
-            self.capture_radius = 120.0
-            self.target_range = (800.0, 1600.0)
             self.kp_r, self.kd_r = 1.2, 0.25
             self.kp_p, self.kd_p = 1.5, 0.35
             self.kd_y = 0.25
         else:
-            # c172p (Cessna 172P, close to gz_rc_cessna)
             self.cruise_kt = 95.0
             self.init_alt_m = 500.0
-            self.min_alt_m = 150.0
-            self.max_alt_m = 1200.0
-            self.capture_radius = 60.0
-            self.target_range = (350.0, 700.0)
             self.kp_r, self.kd_r = 1.6, 0.35
             self.kp_p, self.kd_p = 2.2, 0.55
             self.kd_y = 0.25
 
-        self.cruise_mps = self.cruise_kt * KT_TO_MPS
+        self.cruise_mps = self.profile.v_cruise
+        self.min_alt_m = self.profile.alt_floor
+        self.max_alt_m = self.profile.alt_ceiling
+        self.capture_radius = self.profile.capture_radius
 
-        # Action: [cmd_roll_norm, cmd_pitch_norm, cmd_throttle_norm] in [-1, 1]
-        self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(3,), dtype=np.float32)
-
-        # Observation (12-dim normalized float32)
-        self.observation_space = spaces.Box(low=-5.0, high=5.0, shape=(12,), dtype=np.float32)
+        self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(fo.ACT_DIM,), dtype=np.float32)
+        self.observation_space = spaces.Box(low=-5.0, high=5.0, shape=(fo.OBS_DIM,), dtype=np.float32)
 
         self.fdm = None
         self.lat0_deg = 47.397971
@@ -102,7 +98,6 @@ class JSBSimFixedWingEnv(gym.Env):
         self.fdm.load_model(self.aircraft)
         self.fdm.set_dt(self.dt_sim)
 
-        # Initial airborne trim state
         self.fdm["ic/lat-geod-deg"] = self.lat0_deg
         self.fdm["ic/long-gc-deg"] = self.lon0_deg
         self.fdm["ic/h-sl-ft"] = self.init_alt_m * M_TO_FT
@@ -113,20 +108,17 @@ class JSBSimFixedWingEnv(gym.Env):
         self.fdm["ic/theta-deg"] = 1.5
         self.fdm["ic/gamma-deg"] = 0.0
 
-        # Ensure engine is running
         self.fdm["propulsion/set-running"] = -1
         self.fdm["fcs/throttle-cmd-norm"] = 0.75
         self.fdm["fcs/mixture-cmd-norm"] = 1.0
         self.fdm.run_ic()
 
-        # Apply wind domain randomization
         if self.domain_rand and self.max_wind_mps > 0:
             wn = float(self.np_random.uniform(-self.max_wind_mps, self.max_wind_mps)) * M_TO_FT
             we = float(self.np_random.uniform(-self.max_wind_mps, self.max_wind_mps)) * M_TO_FT
             self.fdm["atmosphere/wind-north-fps"] = wn
             self.fdm["atmosphere/wind-east-fps"] = we
 
-        # Stabilize for 0.4s before episode begins
         for _ in range(20):
             self._apply_inner_loop(0.0, 0.02, 0.75)
             self.fdm.run()
@@ -140,26 +132,24 @@ class JSBSimFixedWingEnv(gym.Env):
         north = (lat - self.lat0_deg) * 111111.0
         east = (lon - self.lon0_deg) * 111111.0 * math.cos(math.radians(self.lat0_deg))
 
-        roll = self.fdm["attitude/phi-rad"]
-        pitch = self.fdm["attitude/theta-rad"]
-        yaw = self.fdm["attitude/psi-rad"]  # true heading, 0=North, CW positive
-
-        p = self.fdm["velocities/p-rad_sec"]
-        q = self.fdm["velocities/q-rad_sec"]
-        r = self.fdm["velocities/r-rad_sec"]
-
-        airspeed = self.fdm["velocities/vt-fps"] * FT_TO_M
-        vz = -self.fdm["velocities/v-down-fps"] * FT_TO_M  # Up positive
-
+        vn = self.fdm["velocities/v-north-fps"] * FT_TO_M
+        ve = self.fdm["velocities/v-east-fps"] * FT_TO_M
         return {
             "east": east, "north": north, "alt": alt,
-            "roll": roll, "pitch": pitch, "yaw": yaw,
-            "p": p, "q": q, "r": r,
-            "airspeed": airspeed, "vz": vz,
+            "roll": self.fdm["attitude/phi-rad"],
+            "pitch": self.fdm["attitude/theta-rad"],
+            "yaw": self.fdm["attitude/psi-rad"],  # true heading, 0=North, CW positive
+            "p": self.fdm["velocities/p-rad_sec"],
+            "q": self.fdm["velocities/q-rad_sec"],
+            "r": self.fdm["velocities/r-rad_sec"],
+            "yaw_rate": self.fdm["velocities/psidot-rad_sec"],
+            "airspeed": self.fdm["velocities/vt-fps"] * FT_TO_M,
+            "ground_speed": math.hypot(vn, ve),
+            "vz": -self.fdm["velocities/v-down-fps"] * FT_TO_M,  # Up positive
         }
 
     def _apply_inner_loop(self, cmd_roll: float, cmd_pitch: float, cmd_throttle: float):
-        """50 Hz inner-loop attitude PD matching PX4 fixed-wing attitude controller."""
+        """50 Hz inner-loop attitude PD standing in for the PX4 fixed-wing attitude controller."""
         roll = self.fdm["attitude/phi-rad"]
         pitch = self.fdm["attitude/theta-rad"]
         p = self.fdm["velocities/p-rad_sec"]
@@ -178,15 +168,19 @@ class JSBSimFixedWingEnv(gym.Env):
         self.fdm["fcs/throttle-cmd-norm"] = float(thr)
 
     def _spawn_target(self, ego):
-        dist = float(self.np_random.uniform(*self.target_range))
+        r_ref = self.profile.r_ref
+        lo, hi = fo.TARGET_RANGE_RREF
+        dist = float(self.np_random.uniform(lo * r_ref, hi * r_ref))
         rel_bearing = float(self.np_random.uniform(-math.pi * 0.75, math.pi * 0.75))
         bearing = ego["yaw"] + rel_bearing
         te = ego["east"] + dist * math.sin(bearing)
         tn = ego["north"] + dist * math.cos(bearing)
+        dz = fo.TARGET_DZ_RREF * r_ref
+        band = self.max_alt_m - self.min_alt_m
         ta = float(np.clip(
-            ego["alt"] + self.np_random.uniform(-60.0, 60.0),
-            self.min_alt_m + 100.0,
-            self.max_alt_m - 150.0,
+            ego["alt"] + self.np_random.uniform(-dz, dz),
+            self.min_alt_m + 0.1 * band,
+            self.max_alt_m - 0.15 * band,
         ))
         self.target_pos = np.array([te, tn, ta], dtype=np.float64)
 
@@ -194,33 +188,13 @@ class JSBSimFixedWingEnv(gym.Env):
         de = self.target_pos[0] - ego["east"]
         dn = self.target_pos[1] - ego["north"]
         da = self.target_pos[2] - ego["alt"]
-        horiz_dist = math.hypot(de, dn) + 1e-6
+        obs = fo.build_obs(
+            self.profile, de, dn, da,
+            yaw=ego["yaw"], roll=ego["roll"], pitch=ego["pitch"], yaw_rate=ego["yaw_rate"],
+            ground_speed=ego["ground_speed"], climb_rate=ego["vz"], alt=ego["alt"],
+        )
         dist_3d = math.sqrt(de * de + dn * dn + da * da)
-
-        # Rotate horizontal vector into ego heading frame (x=forward, y=right)
-        sy, cy = math.sin(ego["yaw"]), math.cos(ego["yaw"])
-        dx_fwd = dn * cy + de * sy
-        dy_right = -dn * sy + de * cy
-
-        target_bearing = math.atan2(de, dn)
-        d_psi = wrap_pi(target_bearing - ego["yaw"])
-        elev_err = math.atan2(da, horiz_dist)
-
-        scale_d = 600.0 if self.aircraft != "f16" else 1500.0
-        obs = np.array([
-            np.clip(dx_fwd / scale_d, -3.0, 3.0),
-            np.clip(dy_right / scale_d, -3.0, 3.0),
-            np.clip(da / 150.0, -3.0, 3.0),
-            math.sin(d_psi),
-            math.cos(d_psi),
-            np.clip(elev_err / (math.pi / 4.0), -2.0, 2.0),
-            np.clip((ego["airspeed"] - self.cruise_mps) / 20.0, -3.0, 3.0),
-            np.clip((ego["alt"] - self.init_alt_m) / 300.0, -3.0, 3.0),
-            np.clip(ego["vz"] / 15.0, -3.0, 3.0),
-            np.clip(ego["roll"] / (math.pi / 2.0), -2.0, 2.0),
-            np.clip(ego["pitch"] / (math.pi / 4.0), -2.0, 2.0),
-            np.clip(ego["r"] / 1.0, -3.0, 3.0),
-        ], dtype=np.float32)
+        d_psi = wrap_pi(math.atan2(de, dn) - ego["yaw"])
         return obs, dist_3d, abs(d_psi), abs(da)
 
     def reset(self, seed=None, options=None):
@@ -235,7 +209,6 @@ class JSBSimFixedWingEnv(gym.Env):
         obs, dist_3d, _, _ = self._build_obs(ego)
         self.prev_dist = dist_3d
 
-        # Reset action delay queue
         self.action_queue.clear()
         delay = int(self.np_random.integers(0, self.action_delay_steps + 1)) if self.domain_rand else 0
         for _ in range(delay):
@@ -247,14 +220,11 @@ class JSBSimFixedWingEnv(gym.Env):
         action = np.clip(np.asarray(action, dtype=np.float32), -1.0, 1.0)
         self.step_count += 1
 
-        # Simulate realistic HITL/PX4 communication + actuator delay
+        # Simulated HITL/PX4 communication + actuator delay
         self.action_queue.append(action)
         exec_action = self.action_queue.popleft()
 
-        # Map [-1, 1] -> PX4 Offboard attitude targets
-        cmd_roll = float(exec_action[0]) * math.radians(35.0)
-        cmd_pitch = float(exec_action[1]) * math.radians(15.0)
-        cmd_throttle = 0.70 + 0.30 * float(exec_action[2])  # [0.40, 1.00]
+        cmd_roll, cmd_pitch, cmd_throttle = fo.map_action(self.profile, exec_action)
 
         for _ in range(self.substeps):
             self._apply_inner_loop(cmd_roll, cmd_pitch, cmd_throttle)
@@ -263,11 +233,12 @@ class JSBSimFixedWingEnv(gym.Env):
         ego = self._get_ego_state()
         obs, dist_3d, abs_dpsi, abs_da = self._build_obs(ego)
 
-        # Dense shaped reward
+        # Dense shaped reward (distances in R_ref units so it transfers across airframes)
+        dz_scale = fo.DZ_SCALE_RREF * self.profile.r_ref
         progress = (self.prev_dist - dist_3d) / (self.cruise_mps * self.dt_ctrl + 1e-6)
         r_progress = 1.5 * np.clip(progress, -1.5, 1.5)
         r_heading = 0.6 * math.cos(abs_dpsi)
-        r_alt = 0.4 * math.exp(-abs_da / 40.0)
+        r_alt = 0.4 * math.exp(-abs_da / (0.4 * dz_scale))
         r_smooth = -0.05 * float(np.sum((action - self.prev_action) ** 2))
         reward = r_progress + r_heading + r_alt + r_smooth
 
@@ -277,7 +248,6 @@ class JSBSimFixedWingEnv(gym.Env):
         terminated = False
         truncated = self.step_count >= self.max_steps
 
-        # Check target capture -> respawn next 3D target for continuous maneuvering
         captured = False
         if dist_3d < self.capture_radius:
             reward += 25.0

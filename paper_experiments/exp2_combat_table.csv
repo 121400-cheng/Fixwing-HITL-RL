@@ -1,7 +1,13 @@
-Regime,Policy,Win_Rate,Max_WEZ_Lock_s,Mean_ATA_deg,Infer_Time_ms
-SITL (0.0s),PurePursuit,83.3%,2.07 ± 0.79,35.6 ± 8.7,0.0109
-SITL (0.0s),LeadPursuit,91.7%,2.34 ± 0.21,33.5 ± 7.7,0.0157
-SITL (0.0s),PPO-DR (ONNX),95.8%,2.38 ± 0.08,32.6 ± 8.0,0.1086
-HITL (0.6s),PurePursuit,87.5%,2.16 ± 0.68,36.5 ± 9.0,0.0152
-HITL (0.6s),LeadPursuit,91.7%,2.26 ± 0.50,34.2 ± 7.7,0.0200
-HITL (0.6s),PPO-DR (ONNX),91.7%,2.28 ± 0.48,33.2 ± 7.1,0.1058
+Opponent,Regime,Policy,Episodes,Win,Loss,Crash,Draw,Max_WEZ_Lock_s,Mean_ATA_deg,p_vs_Lead_Win_Fisher,p_vs_Lead_ATA_Welch,Infer_Time_ms
+scripted_weave,SITL (0.0s),PurePursuit,100,91.0%,0.0%,0.0%,9.0%,2.06 ± 0.50,32.7 ± 5.8,1.000e+00,6.643e-01,-
+scripted_weave,SITL (0.0s),LeadPursuit,100,90.0%,0.0%,0.0%,10.0%,2.02 ± 0.59,33.1 ± 5.5,-,-,-
+scripted_weave,SITL (0.0s),PPO v1 (pure ONNX),100,17.0%,0.0%,0.0%,83.0%,0.46 ± 0.86,51.3 ± 9.7,4.236e-27,9.010e-36,0.0379
+scripted_weave,HITL (0.6s),PurePursuit,100,87.0%,0.0%,0.0%,13.0%,1.98 ± 0.64,34.3 ± 7.1,8.282e-01,7.112e-01,-
+scripted_weave,HITL (0.6s),LeadPursuit,100,89.0%,0.0%,0.0%,11.0%,1.99 ± 0.64,33.9 ± 5.8,-,-,-
+scripted_weave,HITL (0.6s),PPO v1 (pure ONNX),100,20.0%,0.0%,0.0%,80.0%,0.48 ± 0.90,50.4 ± 9.9,3.874e-24,1.407e-30,0.0401
+reactive,SITL (0.0s),PurePursuit,100,91.0%,0.0%,0.0%,9.0%,2.02 ± 0.59,32.9 ± 6.2,1.000e+00,3.963e-01,-
+reactive,SITL (0.0s),LeadPursuit,100,92.0%,0.0%,0.0%,8.0%,2.03 ± 0.59,33.7 ± 6.3,-,-,-
+reactive,SITL (0.0s),PPO v1 (pure ONNX),100,19.0%,0.0%,0.0%,81.0%,0.56 ± 0.88,47.0 ± 9.3,1.854e-27,5.642e-24,0.0392
+reactive,HITL (0.6s),PurePursuit,100,95.0%,0.0%,0.0%,5.0%,2.10 ± 0.48,33.3 ± 5.9,1.000e+00,6.688e-01,-
+reactive,HITL (0.6s),LeadPursuit,100,96.0%,0.0%,0.0%,4.0%,2.11 ± 0.43,33.6 ± 5.9,-,-,-
+reactive,HITL (0.6s),PPO v1 (pure ONNX),100,18.0%,0.0%,0.0%,82.0%,0.52 ± 0.87,47.6 ± 9.3,1.896e-32,3.538e-26,0.0388

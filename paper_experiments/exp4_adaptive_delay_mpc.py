@@ -1,23 +1,29 @@
 # -*- coding: utf-8 -*-
 """
-Optimization #3: Online Unknown Time-Varying Delay Estimator + Adaptive-Delay-MPC
+Online estimation of an unknown time-varying delay + adaptive delay-predictive tracking.
+
   - Unknown time-varying HITL delay profile:
       0..20 s : tau = 0.16 s  (nominal HITL link)
       20..55 s: tau = 0.72 s  (severe network/telemetry congestion spike)
       55..75 s: tau = 0.28 s  (link recovery)
-  - Online Delay Estimator (< 0.05 ms/step):
-      Passes commanded roll phi_cmd through nominal inner-loop 1st-order model phi_nom,
-      then minimizes sliding-window MSE between phi_nom(t - lag) and measured phi_act(t)
-      to isolate the EXACT pure transport delay tau_hat(t) without inner-loop phase bias.
-  - Strict Identical-Gain Comparison (KP=0.25, KV=0.75 across ALL 4 methods):
-      1) DF-Baseline                 (No delay compensation)
-      2) Fixed-Delay MPC (0.24 s)    (Fixed nominal delay model)
-      3) Adaptive-Delay-MPC (Proposed: online estimated tau_hat(t), ZERO prior tau!)
-      4) Oracle Delay-MPC            (Upper bound with ground-truth tau(t))
+  - Online delay estimator: passes the commanded roll through a nominal first-order
+    inner-loop model and picks the lag minimising the sliding-window MSE against the
+    measured roll. It starts from tau_hat = 0 (TAU_INIT), i.e. NO prior knowledge of the
+    initial delay. (Earlier versions started at 0.16 s, which equals the true initial delay.)
+  - Identical gains for all 4 methods: KP=0.45, KV=0.95 (see run_trial).
+      1) DF-Baseline                       no delay compensation
+      2) Fixed-Delay Pred (0.24s)          Smith-style predictor with a fixed nominal delay
+      3) Adaptive Delay-Pred (Proposed)    same predictor with the online estimate tau_hat(t)
+      4) Oracle Delay-Pred                 same predictor with the true tau(t) (upper bound)
 
-Outputs:
-  - d:/Fixwing/paper_experiments/exp4_adaptive_delay_mpc.csv
-  - d:/Fixwing/paper_experiments/exp4_adaptive_delay_mpc.png
+Naming: the controllers roll the state forward through the in-flight commands (Smith
+predictor) and then apply PD + differential flatness. There is no receding-horizon
+optimisation, so they are not called MPC.
+
+Limitation: the 5 seeds only change the wind direction (45 +- 15 deg); the reference
+trajectory and the delay profile are the same in every run.
+
+Outputs (paper_experiments/): exp4_adaptive_delay_mpc.csv, exp4_adaptive_delay_mpc.png
 """
 import os
 import sys
@@ -25,19 +31,27 @@ import csv
 import math
 import time
 from collections import deque
+from pathlib import Path
 import numpy as np
 import jsbsim
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-sys.path.insert(0, r"d:\Fixwing\paper_experiments")
-from exp1_fair_ablation import ref_orbit_3d, flatness_map, FT_TO_M, M_TO_FT, G
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from exp1_fair_ablation import ref_orbit_3d, flatness_map, FT_TO_M, M_TO_FT, G  # noqa: E402
 
 plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
-OUT_DIR = r"d:\Fixwing\paper_experiments"
+TAU_INIT = 0.0
+M_BASE = "DF-Baseline"
+M_FIXED = "Fixed-Delay Pred (0.24s)"
+M_ADAPT = "Adaptive Delay-Pred (Proposed)"
+M_ORACLE = "Oracle Delay-Pred"
+METHODS = [M_BASE, M_FIXED, M_ADAPT, M_ORACLE]
+
+OUT_DIR = str(Path(__file__).resolve().parent)
 os.makedirs(OUT_DIR, exist_ok=True)
 CSV_OUT = os.path.join(OUT_DIR, "exp4_adaptive_delay_mpc.csv")
 PNG_OUT = os.path.join(OUT_DIR, "exp4_adaptive_delay_mpc.png")
@@ -59,7 +73,8 @@ class OnlineDelayEstimator:
     the lag minimizing ||phi_nom(t - lag) - phi_act(t)||^2 directly isolates
     pure transport/communication delay tau_hat(t).
     """
-    def __init__(self, dt: float = 0.04, win_sec: float = 4.0, max_lag_sec: float = 1.20, t_inner: float = 0.66):
+    def __init__(self, dt: float = 0.04, win_sec: float = 4.0, max_lag_sec: float = 1.20, t_inner: float = 0.66,
+                 tau_init: float = TAU_INIT):
         self.dt = dt
         self.win_len = int(round(win_sec / dt))
         self.max_lag = int(round(max_lag_sec / dt))
@@ -67,7 +82,7 @@ class OnlineDelayEstimator:
         self.phi_nom = 0.0
         self.nom_buf = deque(maxlen=self.win_len + self.max_lag + 2)
         self.act_buf = deque(maxlen=self.win_len + self.max_lag + 2)
-        self.tau_hat = 0.16
+        self.tau_hat = float(tau_init)
 
     def update(self, phi_cmd: float, phi_act: float) -> float:
         self.phi_nom += self.alpha_in * (phi_cmd - self.phi_nom)
@@ -122,6 +137,8 @@ def predict_state_smith(pos, vel, a_pipe, tau_u: float, dt: float):
 
 
 def run_trial(method: str, seed: int = 0, duration: float = 75.0, wind_mps: float = 5.0):
+    if method not in METHODS:
+        raise ValueError(f"Unknown method {method!r}; expected one of {METHODS}")
     rng = np.random.default_rng(seed)
     dt_sim, dt_ctrl, substeps = 0.02, 0.04, 2
 
@@ -188,16 +205,16 @@ def run_trial(method: str, seed: int = 0, duration: float = 75.0, wind_mps: floa
         tau_hat = est.update(last_rc, phi_now)
         tau_hat_s.append(tau_hat)
 
-        if method == "DF-Baseline":
+        if method == M_BASE:
             a_cmd = a_ref + np.clip(KP * (p_ref - pos) + KV * (v_ref - vel), -9.0, 9.0)
             roll_c, pitch_c = flatness_map(v_ref, a_cmd)
-        elif method == "Fixed-Delay MPC (0.24s)":
+        elif method == M_FIXED:
             tau_u = 0.24
             p_pred, v_pred = predict_state_smith(pos, vel, a_pipe, tau_u, dt_ctrl)
             pr_h, vr_h, ar_h = ref_orbit_3d(t + tau_u)
             a_cmd = ar_h + np.clip(KP * (pr_h - p_pred) + KV * (vr_h - v_pred), -9.0, 9.0)
             roll_c, pitch_c = flatness_map(vr_h, a_cmd)
-        elif method == "Adaptive-Delay-MPC (Proposed)":
+        elif method == M_ADAPT:
             tau_u = tau_hat
             p_pred, v_pred = predict_state_smith(pos, vel, a_pipe, tau_u, dt_ctrl)
             pr_h, vr_h, ar_h = ref_orbit_3d(t + tau_u)
@@ -255,13 +272,14 @@ def run_trial(method: str, seed: int = 0, duration: float = 75.0, wind_mps: floa
 
 
 def main():
-    methods = ["DF-Baseline", "Fixed-Delay MPC (0.24s)", "Adaptive-Delay-MPC (Proposed)", "Oracle Delay-MPC"]
+    methods = METHODS
     seeds = [1, 2, 3, 4, 5]
     summary = {}
     showcase = {}
     rows = []
 
-    print("[Opt 3] Running Unknown Time-Varying Delay (0.16s -> 0.72s -> 0.28s) Adaptive-MPC Benchmark...")
+    print(f"[Opt 3] Unknown time-varying delay (0.16s -> 0.72s -> 0.28s), estimator starts at "
+          f"tau_hat={TAU_INIT:.2f}s ...")
     for m in methods:
         rmses, h_rmses, c_ms, t_maes = [], [], [], []
         for s in seeds:
@@ -295,7 +313,7 @@ def main():
 
     # 3-Panel Publication Figure
     fig, axes = plt.subplots(1, 3, figsize=(16.5, 5.2))
-    ad = showcase["Adaptive-Delay-MPC (Proposed)"]
+    ad = showcase[M_ADAPT]
 
     # (a) Online Delay Estimation Tracking
     axes[0].plot(ad["t"], ad["tau_true"], "k--", lw=2.2, label="真实未知时变延迟 τ(t)")
@@ -310,10 +328,10 @@ def main():
 
     # (b) 3D Tracking Error Time-Series
     colors = {
-        "DF-Baseline": ("#E63946", "-"),
-        "Fixed-Delay MPC (0.24s)": ("#F4A261", "-"),
-        "Adaptive-Delay-MPC (Proposed)": ("#0072B2", "-"),
-        "Oracle Delay-MPC": ("#2A9D8F", "--"),
+        M_BASE: ("#E63946", "-"),
+        M_FIXED: ("#F4A261", "-"),
+        M_ADAPT: ("#0072B2", "-"),
+        M_ORACLE: ("#2A9D8F", "--"),
     }
     for m in methods:
         c, ls = colors[m]
@@ -332,7 +350,7 @@ def main():
     bar_cols = ["#E63946", "#F4A261", "#0072B2", "#2A9D8F"]
     bars = axes[2].bar(x_pos, means, yerr=stds, capsize=5, color=bar_cols, edgecolor="black", width=0.58)
     axes[2].set_xticks(x_pos)
-    axes[2].set_xticklabels(["DF\nBase", "Fixed\n0.24s", "Adaptive\nMPC", "Oracle\nMPC"], fontsize=9.5)
+    axes[2].set_xticklabels(["DF\nBase", "Fixed\n0.24s", "Adaptive\nPred", "Oracle\nPred"], fontsize=9.5)
     axes[2].set_ylabel("3D Position RMSE (m)")
     axes[2].set_title("(c) 0.72s 未知延迟跳变期 RMSE 对比 (5 Seeds)", fontsize=11, fontweight="bold")
     axes[2].set_ylim(0, max(m + s for m, s in zip(means, stds)) * 1.22)

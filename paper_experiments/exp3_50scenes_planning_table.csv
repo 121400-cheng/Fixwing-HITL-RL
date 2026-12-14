@@ -1,3 +1,5 @@
-Method,Scenes,Success_Rate,Collision_Rate,Min_Clearance_m,Path_Length_m,Arrival_Time_s
-Reactive_APF,50,52.0%,48.0%,5.01 ± 7.56,519.0 ± 20.6,34.18 ± 3.81
-AStar+BSpline+MPC,50,100.0%,0.0%,13.15 ± 2.27,555.0 ± 56.9,34.46 ± 5.72
+Condition,True_Delay_s,Predictor_Delay_s,Method,Scenes,Success_Rate,Collision_Rate,Plan_Failures,Timeouts,Min_Clearance_m,Path_Length_m,Arrival_Time_s,p_Success_Fisher,p_MinClear_Welch
+nominal,0.32,0.30,Reactive_APF,50,72.0%,28.0%,0,0,7.51 ± 8.08,529.99 ± 67.41,34.00 ± 5.62,-,-
+nominal,0.32,0.30,AStar+BSpline+DelayPred,50,46.0%,0.0%,27,0,20.28 ± 1.25,563.96 ± 66.87,37.35 ± 7.61,1.423e-02,3.083e-15
+mismatched,0.48,0.30,Reactive_APF,50,68.0%,32.0%,0,0,6.79 ± 7.85,521.99 ± 15.84,33.70 ± 5.03,-,-
+mismatched,0.48,0.30,AStar+BSpline+DelayPred,50,46.0%,0.0%,27,0,20.45 ± 1.25,564.36 ± 67.14,37.38 ± 7.63,4.282e-02,7.532e-17

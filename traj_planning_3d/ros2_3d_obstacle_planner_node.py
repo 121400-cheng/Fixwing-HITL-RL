@@ -311,7 +311,7 @@ class ObstaclePlannerNode(Node):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--out-dir", type=str, default="/mnt/d/Fixwing/traj_planning_3d")
+    parser.add_argument("--out-dir", type=str, default=os.path.dirname(os.path.abspath(__file__)))
     parser.add_argument("--duration", type=float, default=60.0)
     args, _ = parser.parse_known_args()
 

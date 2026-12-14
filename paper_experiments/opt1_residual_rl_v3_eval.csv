@@ -1,0 +1,10 @@
+Method,Episodes,Win_Rate,Across_Seed_Win,Mean_ATA_deg,p_vs_Lead_Win_Fisher,p_vs_Lead_ATA_Welch
+LeadPursuit,100,66.0%,-,34.96 ± 7.99,-,-
+Residual v2 seed10,100,74.0%,-,32.27 ± 8.42,2.800e-01,2.162e-02
+Residual v2 seed20,100,58.0%,-,37.63 ± 10.17,3.078e-01,4.013e-02
+Residual v2 seed30,100,62.0%,-,34.63 ± 8.08,6.587e-01,7.721e-01
+Residual v3 seed10,100,73.0%,-,32.49 ± 8.29,3.569e-01,3.308e-02
+Residual v3 seed20,100,81.0%,-,31.80 ± 8.09,2.437e-02,5.944e-03
+Residual v3 seed30,100,71.0%,-,31.33 ± 8.18,5.428e-01,1.763e-03
+Residual v2 pooled (3 seeds),300,64.7%,64.7 ± 8.3%,34.84 ± 9.17,9.037e-01,9.053e-01
+Residual v3 pooled (3 seeds),300,75.0%,75.0 ± 5.3%,31.87 ± 8.17,9.194e-02,1.074e-03

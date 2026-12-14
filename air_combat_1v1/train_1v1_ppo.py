@@ -21,7 +21,7 @@ from jsbsim_1v1_combat_env import JSBSim1v1CombatEnv
 plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
-OUT_DIR = r"d:\Fixwing\air_combat_1v1"
+OUT_DIR = os.path.dirname(os.path.abspath(__file__))
 MODEL_ZIP = os.path.join(OUT_DIR, "ppo_1v1_f16.zip")
 ONNX_PATH = os.path.join(OUT_DIR, "policy_1v1_f16.onnx")
 EVAL_PNG = os.path.join(OUT_DIR, "dogfight_1v1_eval.png")

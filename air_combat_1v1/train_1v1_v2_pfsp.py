@@ -1,14 +1,25 @@
 # -*- coding: utf-8 -*-
 """
-RL Optimization #6: 3-Generation PFSP Self-Play Pure RL Training + 100-Episode Statistical Evaluation
-Trains a 100% PURE RL policy (ZERO heuristic mixing!) on JSBSim1v1CombatV2Env,
-exports policy_1v1_v2_pure_rl.onnx, and runs N=100 evaluation episodes with Welch t-test p-values.
+3-generation self-play training of a pure RL policy (no heuristic in the action path) on
+JSBSim1v1CombatV2Env, followed by a 100-episode evaluation against the reactive Blue.
+
+Opponent sampling is Prioritized Fictitious Self-Play (PFSP): before each generation the
+current learner plays N_PFSP_EVAL episodes against every snapshot in the pool, and snapshot
+i is sampled with weight f(p_i) = (1 - p_i)^2 + PFSP_EPS, where p_i is the learner's win rate
+against it (harder opponents are sampled more). The reactive rule opponent is used with
+probability 1 - pool_prob (default 30%). The previous version weighted snapshots only by
+recency (1 + 0.8 i), which is not PFSP.
+
+Outcomes are reported separately (win / loss / crash / draw), with win-rate tests done by
+Fisher's exact test and ATA / lock-time tests by Welch's t-test.
 """
+import json
 import os
 import sys
 import csv
 import time
 import math
+from pathlib import Path
 import numpy as np
 import torch
 import torch.nn as nn
@@ -20,15 +31,18 @@ import matplotlib.pyplot as plt
 from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import DummyVecEnv
 
-sys.path.insert(0, r"d:\Fixwing\air_combat_1v1")
-from jsbsim_1v1_v2_env import JSBSim1v1CombatV2Env
-from jsbsim_1v1_combat_env import wrap_pi
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from jsbsim_1v1_v2_env import JSBSim1v1CombatV2Env  # noqa: E402
+from jsbsim_1v1_combat_env import wrap_pi  # noqa: E402
 
 plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
-OUT_DIR = r"d:\Fixwing\air_combat_1v1"
-EXP_DIR = r"d:\Fixwing\paper_experiments"
+OUT_DIR = str(Path(__file__).resolve().parent)
+EXP_DIR = str(Path(__file__).resolve().parents[1] / "paper_experiments")
+N_PFSP_EVAL = 20
+PFSP_EPS = 0.05
+PFSP_LOG = os.path.join(OUT_DIR, "pfsp_weights.json")
 os.makedirs(EXP_DIR, exist_ok=True)
 ONNX_V2 = os.path.join(OUT_DIR, "policy_1v1_v2_pure_rl.onnx")
 ZIP_V2 = os.path.join(OUT_DIR, "ppo_1v1_v2_pure_rl.zip")
@@ -63,10 +77,32 @@ def make_onnx_callable(onnx_path):
     return _fn
 
 
+def learner_win_rate_vs(model, opponent_fn, n_episodes, seed0):
+    """Win rate of the current (deterministic) learner against one pool snapshot."""
+    env = JSBSim1v1CombatV2Env(max_steps=150, delay_steps_range=(0, 3),
+                               opponent_pool=[opponent_fn], pfsp_probs=[1.0], pool_prob=1.0)
+    wins = 0
+    for k in range(n_episodes):
+        obs, _ = env.reset(seed=seed0 + k)
+        info = {"outcome": "draw"}
+        for _ in range(150):
+            act, _ = model.predict(obs, deterministic=True)
+            obs, _, term, trunc, info = env.step(act)
+            if term or trunc:
+                break
+        wins += info["outcome"] == "win"
+    return wins / n_episodes
+
+
+def pfsp_weights(win_rates):
+    w = (1.0 - np.asarray(win_rates, dtype=np.float64)) ** 2 + PFSP_EPS
+    return w / w.sum()
+
+
 def eval_pure_rl_v2(onnx_path, seeds, delay_steps=2):
     fn = make_onnx_callable(onnx_path)
     env = JSBSim1v1CombatV2Env(max_steps=150, delay_steps_range=(delay_steps, delay_steps), opponent_pool=[])
-    wins, losses, atas, locks = [], [], [], []
+    wins, losses, crashes, atas, locks = [], [], [], [], []
     for s in seeds:
         obs, _ = env.reset(seed=s)
         ep_ata = []
@@ -79,16 +115,17 @@ def eval_pure_rl_v2(onnx_path, seeds, delay_steps=2):
             if term or trunc:
                 break
         wins.append(1.0 if info["outcome"] == "win" else 0.0)
-        losses.append(1.0 if info["outcome"] in ("loss", "crash") else 0.0)
+        losses.append(1.0 if info["outcome"] == "loss" else 0.0)
+        crashes.append(1.0 if info["outcome"] == "crash" else 0.0)
         atas.append(float(np.mean(ep_ata)))
         locks.append(max_lck)
-    return np.array(wins), np.array(losses), np.array(atas), np.array(locks)
+    return np.array(wins), np.array(losses), np.array(crashes), np.array(atas), np.array(locks)
 
 
 def eval_heuristic_on_v2(mode, seeds, delay_steps=2):
     """Evaluate PurePursuit or LeadPursuit against the EXACT same Reactive Blue opponent on V2 env."""
     env = JSBSim1v1CombatV2Env(max_steps=150, delay_steps_range=(delay_steps, delay_steps), opponent_pool=[])
-    wins, losses, atas, locks = [], [], [], []
+    wins, losses, crashes, atas, locks = [], [], [], [], []
     for s in seeds:
         obs, _ = env.reset(seed=s)
         ep_ata = []
@@ -115,10 +152,11 @@ def eval_heuristic_on_v2(mode, seeds, delay_steps=2):
             if term or trunc:
                 break
         wins.append(1.0 if info["outcome"] == "win" else 0.0)
-        losses.append(1.0 if info["outcome"] in ("loss", "crash") else 0.0)
+        losses.append(1.0 if info["outcome"] == "loss" else 0.0)
+        crashes.append(1.0 if info["outcome"] == "crash" else 0.0)
         atas.append(float(np.mean(ep_ata)))
         locks.append(max_lck)
-    return np.array(wins), np.array(losses), np.array(atas), np.array(locks)
+    return np.array(wins), np.array(losses), np.array(crashes), np.array(atas), np.array(locks)
 
 
 def main():
@@ -127,12 +165,17 @@ def main():
     model = None
     gen_steps = [90_000, 80_000, 80_000]  # 250k total steps across 3 PFSP generations
 
+    pfsp_log = []
     for g_idx, steps in enumerate(gen_steps, start=1):
-        # PFSP weights: favor newer/stronger snapshots
+        # PFSP: weight each snapshot by how hard it is for the CURRENT learner.
         probs = None
         if opp_pool:
-            w = np.array([1.0 + 0.8 * i for i in range(len(opp_pool))], dtype=np.float64)
-            probs = w / np.sum(w)
+            win_rates = [learner_win_rate_vs(model, opp, N_PFSP_EVAL, seed0=50_000 + 1000 * g_idx + 100 * i)
+                         for i, opp in enumerate(opp_pool)]
+            probs = pfsp_weights(win_rates)
+            pfsp_log.append({"generation": g_idx, "learner_win_rates": win_rates, "weights": probs.tolist()})
+            print(f"[PFSP Gen {g_idx}] learner win rate vs snapshots {np.round(win_rates, 2).tolist()} "
+                  f"-> sampling weights {np.round(probs, 3).tolist()}")
 
         vec_env = DummyVecEnv([
             lambda p=list(opp_pool), pr=probs: JSBSim1v1CombatV2Env(
@@ -159,7 +202,9 @@ def main():
 
     model.save(ZIP_V2)
     export_onnx_v2(model, ONNX_V2)
-    print(f"[PFSP] Total training done in {time.time()-t0:.1f}s -> {ONNX_V2}")
+    with open(PFSP_LOG, "w", encoding="utf-8") as f:
+        json.dump(pfsp_log, f, indent=2)
+    print(f"[PFSP] Total training done in {time.time()-t0:.1f}s -> {ONNX_V2} (weights log: {PFSP_LOG})")
 
     # 100-Episode Statistical Evaluation against Reactive Blue Opponent under 0.4s HITL delay
     seeds_100 = list(range(1000, 1100))
@@ -170,23 +215,34 @@ def main():
         ("LeadPursuit", lambda: eval_heuristic_on_v2("LeadPursuit", seeds_100, delay_steps=2)),
         ("Pure RL v2 (PFSP+4F)", lambda: eval_pure_rl_v2(ONNX_V2, seeds_100, delay_steps=2)),
     ]:
-        w, l, a, lck = fn()
-        res[name] = (w, l, a, lck)
-        print(f"  {name:22s} | Win={w.mean()*100:5.1f}% | Loss={l.mean()*100:4.1f}% | "
-              f"MeanATA={a.mean():4.1f}° ± {a.std():4.1f}° | MaxLock={lck.mean():.2f}s ± {lck.std():.2f}s")
+        w, l, c, a, lck = fn()
+        res[name] = (w, l, c, a, lck)
+        draw = 1.0 - w.mean() - l.mean() - c.mean()
+        print(f"  {name:22s} | Win={w.mean()*100:5.1f}% | Loss={l.mean()*100:4.1f}% | Crash={c.mean()*100:4.1f}% | "
+              f"Draw={draw*100:4.1f}% | MeanATA={a.mean():4.1f}° ± {a.std(ddof=1):4.1f}° | "
+              f"MaxLock={lck.mean():.2f}s ± {lck.std(ddof=1):.2f}s")
 
-    # Statistical significance (Welch t-test on ATA & Lock Time: Pure RL v2 vs PurePursuit)
-    _, p_ata = stats.ttest_ind(res["Pure RL v2 (PFSP+4F)"][2], res["PurePursuit"][2], equal_var=False)
-    _, p_lck = stats.ttest_ind(res["Pure RL v2 (PFSP+4F)"][3], res["PurePursuit"][3], equal_var=False)
-    print(f"[Stats N=100] Pure RL v2 vs PurePursuit: p_ATA={p_ata:.2e}, p_Lock={p_lck:.2e}")
+    rl_name = "Pure RL v2 (PFSP+4F)"
+    n = len(seeds_100)
+
+    def fisher_p(a, b):
+        return stats.fisher_exact([[int(a.sum()), n - int(a.sum())], [int(b.sum()), n - int(b.sum())]])[1]
+
+    p_ata = stats.ttest_ind(res[rl_name][3], res["PurePursuit"][3], equal_var=False).pvalue
+    p_win = fisher_p(res[rl_name][0], res["PurePursuit"][0])
+    print(f"[Stats N={n}] Pure RL v2 vs PurePursuit: p_win(Fisher)={p_win:.2e}, p_ATA(Welch)={p_ata:.2e}")
 
     with open(CSV_OUT, "w", newline="", encoding="utf-8") as f:
         wr = csv.writer(f)
-        wr.writerow(["Policy", "Episodes", "Delay_s", "Win_Rate", "Loss_Rate", "Mean_ATA_deg", "Max_Lock_s", "p_vs_PurePursuit_ATA"])
-        for name, (w, l, a, lck) in res.items():
-            pval = "-" if name == "PurePursuit" else f"{stats.ttest_ind(a, res['PurePursuit'][2], equal_var=False)[1]:.2e}"
-            wr.writerow([name, 100, "0.4", f"{w.mean()*100:.1f}%", f"{l.mean()*100:.1f}%",
-                         f"{a.mean():.2f} ± {a.std():.2f}", f"{lck.mean():.2f} ± {lck.std():.2f}", pval])
+        wr.writerow(["Policy", "Episodes", "Delay_s", "Win_Rate", "Loss_Rate", "Crash_Rate", "Draw_Rate",
+                     "Mean_ATA_deg", "Max_Lock_s", "p_vs_PurePursuit_Win_Fisher", "p_vs_PurePursuit_ATA_Welch"])
+        for name, (w, l, c, a, lck) in res.items():
+            base = name == "PurePursuit"
+            p_w = "-" if base else f"{fisher_p(w, res['PurePursuit'][0]):.2e}"
+            p_a = "-" if base else f"{stats.ttest_ind(a, res['PurePursuit'][3], equal_var=False).pvalue:.2e}"
+            wr.writerow([name, n, "0.4", f"{w.mean()*100:.1f}%", f"{l.mean()*100:.1f}%", f"{c.mean()*100:.1f}%",
+                         f"{(1 - w.mean() - l.mean() - c.mean())*100:.1f}%",
+                         f"{a.mean():.2f} ± {a.std(ddof=1):.2f}", f"{lck.mean():.2f} ± {lck.std(ddof=1):.2f}", p_w, p_a])
 
     # Plot 100-episode statistical comparison
     fig, axs = plt.subplots(1, 3, figsize=(14.2, 4.4), dpi=220)
@@ -201,14 +257,14 @@ def main():
     axs[0].set_title("(a) 反应式蓝机 + 0.4s 延迟胜率 (N=100)")
     axs[0].grid(True, axis="y", ls="--", alpha=0.45)
 
-    bp1 = axs[1].boxplot([res[n][2] for n in names], tick_labels=["Pure\nPursuit", "Lead\nPursuit", "Pure RL v2\n(No Heur)"],
+    bp1 = axs[1].boxplot([res[n][3] for n in names], tick_labels=["Pure\nPursuit", "Lead\nPursuit", "Pure RL v2\n(No Heur)"],
                          patch_artist=True, showfliers=False, medianprops=dict(color="#111827", lw=1.8))
     for p, c in zip(bp1["boxes"], cols):
         p.set_facecolor(c); p.set_alpha(0.75)
     axs[1].set_ylabel("Mean ATA (°)"); axs[1].set_title(f"(b) 平均瞄准角分布 (p={p_ata:.1e})")
     axs[1].grid(True, axis="y", ls="--", alpha=0.45)
 
-    bp2 = axs[2].boxplot([res[n][3] for n in names], tick_labels=["Pure\nPursuit", "Lead\nPursuit", "Pure RL v2\n(No Heur)"],
+    bp2 = axs[2].boxplot([res[n][4] for n in names], tick_labels=["Pure\nPursuit", "Lead\nPursuit", "Pure RL v2\n(No Heur)"],
                          patch_artist=True, showfliers=False, medianprops=dict(color="#111827", lw=1.8))
     for p, c in zip(bp2["boxes"], cols):
         p.set_facecolor(c); p.set_alpha(0.75)

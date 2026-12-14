@@ -1,0 +1,5 @@
+Policy,Reward,Episodes,Mean_Disc_Return,Std,Win,Draw,Loss,Crash
+LeadPursuit,v2,100,124.89,15.65,73,27,0,0
+LeadPursuit,v3,100,19.34,17.47,73,27,0,0
+Pure RL v2,v2,100,139.04,13.34,18,82,0,0
+Pure RL v2,v3,100,1.14,15.55,18,82,0,0

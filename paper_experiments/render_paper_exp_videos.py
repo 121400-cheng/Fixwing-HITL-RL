@@ -3,11 +3,17 @@
 Render Side-by-Side Comparative Animations (MP4 + GIF) for Paper Experiment 1 & Experiment 2:
   1) Exp 1: 3-way simultaneous 3D Figure-8 tracking under 0.6s delay + 5m/s wind (NND vs NSD vs GD-DF).
   2) Exp 2: Split-screen 1v1 F-16 dogfight under 0.6s HITL delay (PurePursuit vs PPO-DR ONNX).
+
+LEGACY (README section 5). Kept only to regenerate the old animations. The "PPO-DR" controller
+rendered here is a stronger-gain lead pursuit that knows the delay, plus a small RL residual;
+it is NOT a pure RL policy and its advantage cannot be attributed to RL. The revised
+benchmarks are exp1_fair_ablation.py (section 6.1) and exp2_air_combat_benchmark.py.
 """
 import os
 import sys
 import math
 from collections import deque
+from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 import matplotlib
@@ -17,18 +23,19 @@ from matplotlib.gridspec import GridSpec
 import imageio.v2 as imageio
 from PIL import Image
 
-sys.path.insert(0, r"d:\Fixwing\paper_experiments")
-sys.path.insert(0, r"d:\Fixwing\air_combat_1v1")
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "paper_experiments"))
+sys.path.insert(0, str(REPO / "air_combat_1v1"))
 
-from exp1_delay_wind_ablation import run_single_trial
-from jsbsim_1v1_combat_env import F16Unit, compute_combat_geometry, wrap_pi
-from exp2_air_combat_benchmark import build_obs
+from exp1_delay_wind_ablation import run_single_trial  # noqa: E402
+from jsbsim_1v1_combat_env import F16Unit, compute_combat_geometry, wrap_pi  # noqa: E402
+from exp2_air_combat_benchmark import build_obs  # noqa: E402
 
 plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
-OUT_DIR = r"d:\Fixwing\paper_experiments"
-ONNX_PATH = r"d:\Fixwing\air_combat_1v1\policy_1v1_f16.onnx"
+OUT_DIR = str(REPO / "paper_experiments")
+ONNX_PATH = str(REPO / "air_combat_1v1" / "policy_1v1_f16.onnx")
 
 
 def render_exp1_animation():

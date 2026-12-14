@@ -3,18 +3,19 @@
 Render 3 Complete, HD (1280x720) MP4 + GIF Demonstration Videos for Section 7 / Section 9:
   7.1) paper_experiments/opt1_residual_rl_demo.{mp4,gif}
        Full-episode split-screen 1v1 F-16 combat under 0.4s HITL delay vs Reactive Blue:
-       LeadPursuit Baseline vs Lead+Residual RL (3-seed ONNX).
+       LeadPursuit Baseline vs Lead+Residual RL (ONNX of the first training seed).
   7.2) traj_planning_3d/px4_astar_bspline_demo.{mp4,gif}
-       Full 0 -> 37.1s live PX4 SITL (gz_rc_cessna) closed-loop flight through 9-tower corridor
-       under ROS 2 A* + Cubic B-Spline + Delay-MPC (zero collision, MinClear=16.86m).
+       Replay of the live PX4 SITL (gz_rc_cessna) flight log through the 9-tower corridor
+       under ROS 2 A* + cubic B-spline + delay-predictive guidance.
   7.3) paper_experiments/exp4_adaptive_delay_mpc_demo.{mp4,gif}
        Full 0 -> 75.0s flight under unknown time-varying delay (0.16s -> 0.72s -> 0.28s):
-       DF-Baseline vs Fixed-Delay MPC (0.24s) vs Online Adaptive-Delay-MPC (Proposed).
+       DF-Baseline vs Fixed-Delay Pred (0.24s) vs Adaptive Delay-Pred (Proposed).
 """
 import os
 import sys
 import csv
 import math
+from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 import matplotlib
@@ -25,19 +26,21 @@ from matplotlib.patches import Circle
 import imageio.v2 as imageio
 from PIL import Image
 
-sys.path.insert(0, r"d:\Fixwing\paper_experiments")
-sys.path.insert(0, r"d:\Fixwing\traj_planning_3d")
-sys.path.insert(0, r"d:\Fixwing\air_combat_1v1")
+REPO = Path(__file__).resolve().parents[1]
+for _d in ("paper_experiments", "traj_planning_3d", "air_combat_1v1"):
+    sys.path.insert(0, str(REPO / _d))
 
-from jsbsim_1v1_v2_env import JSBSim1v1CombatV2Env
-from train_residual_rl_3seeds import lead_pursuit_base_action, ResidualCombatEnv, ONNX_RES
-from exp4_adaptive_delay_mpc import run_trial
+from jsbsim_1v1_v2_env import JSBSim1v1CombatV2Env  # noqa: E402
+from jsbsim_1v1_combat_env import LOCK_WIN_S  # noqa: E402
+from train_residual_rl_3seeds import lead_pursuit_base_action, ResidualCombatEnv, ONNX_RES  # noqa: E402
+RES_TAG = ""  # e.g. "_v3": output opt1_residual_rl_v3_demo.* (set ONNX_RES to the matching model)
+from exp4_adaptive_delay_mpc import run_trial, M_BASE, M_FIXED, M_ADAPT  # noqa: E402
 
 plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
-EXP_DIR = r"d:\Fixwing\paper_experiments"
-TRAJ_DIR = r"d:\Fixwing\traj_planning_3d"
+EXP_DIR = str(REPO / "paper_experiments")
+TRAJ_DIR = str(REPO / "traj_planning_3d")
 BG = "#0B1120"
 PANEL_BG = "#111827"
 GRID_COL = "#334155"
@@ -135,7 +138,7 @@ def rollout_combat(mode: str, seed: int, sess=None):
         locks.append(float(info.get("red_lock", 0.0)))
         if info.get("outcome") == "win":
             win = True
-        if info.get("outcome") == "lose":
+        if info.get("outcome") == "loss":
             lose = True
         if term or trunc:
             break
@@ -196,7 +199,7 @@ def render_7_1_residual_rl():
 
         for ax, data, idx, title, col_red in [
             (ax_l, lp, kl, "基线: Pure LeadPursuit (0.4 s 延迟)", "#F59E0B"),
-            (ax_r, rl, kr, "本文提出: Lead + 4帧残差 RL (ONNX, 0.4 s 延迟)", "#38BDF8"),
+            (ax_r, rl, kr, f"本文提出: Lead + 4帧残差 RL{RES_TAG.replace('_', ' ')} (ONNX, 0.4 s 延迟)", "#38BDF8"),
         ]:
             ax.cla()
             style_ax_dark(ax, is_3d=True)
@@ -206,7 +209,7 @@ def render_7_1_residual_rl():
             ax.scatter([rp[-1, 0]], [rp[-1, 1]], [rp[-1, 2]], color=col_red, s=65, edgecolors="white")
             ax.scatter([bp[-1, 0]], [bp[-1, 1]], [bp[-1, 2]], color="#EF4444", s=65, marker="^", edgecolors="white")
             # Line of sight when inside WEZ
-            if data["ata"][idx] < 22.0 and data["dist"][idx] < 1000.0:
+            if data["ata"][idx] < 25.0 and data["dist"][idx] < 1000.0:
                 ax.plot([rp[-1, 0], bp[-1, 0]], [rp[-1, 1], bp[-1, 1]], [rp[-1, 2], bp[-1, 2]],
                         color="#22C55E", lw=2.2, alpha=0.85)
             ax.set_xlim(xmin, xmax)
@@ -231,12 +234,12 @@ def render_7_1_residual_rl():
         style_ax_dark(ax_b1)
         ax_b1.plot(lp["t"][: kl + 1], lp["ata"][: kl + 1], color="#F59E0B", lw=2.0, label="LeadPursuit ATA")
         ax_b1.plot(rl["t"][: kr + 1], rl["ata"][: kr + 1], color="#38BDF8", lw=2.3, label="Lead + Residual RL ATA")
-        ax_b1.axhline(20.0, color="#22C55E", ls=":", lw=1.3, label="WEZ 锁定阈值 (20°)")
+        ax_b1.axhline(25.0, color="#22C55E", ls=":", lw=1.3, label="WEZ 锁定阈值 (25°)")
         ax_b1.set_xlim(0, max(lp["t"][-1], rl["t"][-1]) + 1.0)
         ax_b1.set_ylim(0, 75)
         ax_b1.set_xlabel("Time (s)", fontsize=8.5)
         ax_b1.set_ylabel("ATA (°)", fontsize=8.5)
-        ax_b1.set_title("实时瞄准角 ATA 对比（越低越优，100 局 p = 0.0070）", color=TEXT_COL, fontsize=9.5, fontweight="bold")
+        ax_b1.set_title("实时瞄准角 ATA 对比（越低越优）", color=TEXT_COL, fontsize=9.5, fontweight="bold")
         ax_b1.legend(loc="upper right", fontsize=8, facecolor=PANEL_BG, edgecolor=GRID_COL, labelcolor=TEXT_COL)
 
         # Bottom-Right: WEZ Lock Progress
@@ -244,7 +247,7 @@ def render_7_1_residual_rl():
         style_ax_dark(ax_b2)
         ax_b2.plot(lp["t"][: kl + 1], lp["lock"][: kl + 1], color="#F59E0B", lw=2.0, label="LeadPursuit 持续锁定")
         ax_b2.plot(rl["t"][: kr + 1], rl["lock"][: kr + 1], color="#38BDF8", lw=2.3, label="Lead + Residual RL 持续锁定")
-        ax_b2.axhline(2.0, color="#22C55E", ls="--", lw=1.4, label="击落胜出线 (2.0 s)")
+        ax_b2.axhline(LOCK_WIN_S, color="#22C55E", ls="--", lw=1.4, label=f"击落胜出线 ({LOCK_WIN_S:.1f} s)")
         ax_b2.set_xlim(0, max(lp["t"][-1], rl["t"][-1]) + 1.0)
         ax_b2.set_ylim(0, 2.35)
         ax_b2.set_xlabel("Time (s)", fontsize=8.5)
@@ -253,7 +256,7 @@ def render_7_1_residual_rl():
         ax_b2.legend(loc="upper left", fontsize=8, facecolor=PANEL_BG, edgecolor=GRID_COL, labelcolor=TEXT_COL)
 
         fig.suptitle(
-            f"优化 1 完整对比演示: 0.4 s HITL 延迟 + 反应式防御蓝机 1v1 空战 (Seed {seed}) | 100 局胜率: 73.0% vs 65.0%",
+            f"优化 1 示例局（挑选的单局，非统计结果）: 0.4 s HITL 延迟 + 反应式蓝机 1v1 空战 (Seed {seed})",
             color="white", fontsize=12.5, fontweight="bold", y=0.96,
         )
         frames.append(fig_to_rgb(fig))
@@ -261,17 +264,17 @@ def render_7_1_residual_rl():
     plt.close(fig)
     save_mp4_and_gif(
         frames,
-        os.path.join(EXP_DIR, "opt1_residual_rl_demo.mp4"),
-        os.path.join(EXP_DIR, "opt1_residual_rl_demo.gif"),
+        os.path.join(EXP_DIR, f"opt1_residual_rl{RES_TAG}_demo.mp4"),
+        os.path.join(EXP_DIR, f"opt1_residual_rl{RES_TAG}_demo.gif"),
         fps=16, gif_fps=11,
     )
 
 
 # ==============================================================================
-# 7.2 Video 2: Complete Live PX4 SITL A* + Cubic B-Spline + Delay-MPC Flight
+# 7.2 Video 2: Live PX4 SITL A* + Cubic B-Spline + delay-predictive guidance (log replay)
 # ==============================================================================
 def render_7_2_px4_astar_bspline():
-    print("[7.2] Rendering complete live PX4 SITL (gz_rc_cessna) A* + Cubic B-Spline + Delay-MPC flight...")
+    print("[7.2] Rendering live PX4 SITL (gz_rc_cessna) A* + cubic B-spline flight log...")
     with open(os.path.join(TRAJ_DIR, "px4_astar_scene.csv"), "r") as f:
         scene_rows = list(csv.DictReader(f))
     with open(os.path.join(TRAJ_DIR, "px4_astar_spline.csv"), "r") as f:
@@ -318,7 +321,7 @@ def render_7_2_px4_astar_bspline():
         style_ax_dark(ax3d, is_3d=True)
         for ce, cn, cr, ch in cyls:
             draw_cylinder(ax3d, ce, cn, cr, ch, color="#EF4444", alpha=0.30)
-        ax3d.plot(sp_e, sp_n, sp_z, "--", color="#22C55E", lw=2.0, label="A* + 三次 B 样条 (16.5 ms)")
+        ax3d.plot(sp_e, sp_n, sp_z, "--", color="#22C55E", lw=2.0, label="A* + 三次 B 样条")
         ax3d.plot(e[: k + 1], n[: k + 1], z[: k + 1], color="#38BDF8", lw=2.8, label="PX4 实机轨迹 (gz_rc_cessna)")
         ax3d.scatter([e[k]], [n[k]], [z[k]], color="#38BDF8", s=85, edgecolors="white", zorder=10)
         ax3d.scatter([e[0]], [n[0]], [z[0]], color="#F8FAFC", s=45, label="Start")
@@ -368,7 +371,7 @@ def render_7_2_px4_astar_bspline():
         ax_m.legend(loc="upper right", fontsize=7.5, facecolor=PANEL_BG, edgecolor=GRID_COL, labelcolor=TEXT_COL)
 
         fig.suptitle(
-            "优化 2 完整实飞回放: PX4 SITL (gz_rc_cessna) + ROS 2 A* + 三次 B 样条 + Delay-MPC 穿越 9 塔障碍走廊",
+            "优化 2 实飞回放: PX4 SITL (gz_rc_cessna) + ROS 2 A* + 三次 B 样条 + 延迟预测制导 穿越 9 塔障碍走廊",
             color="white", fontsize=12.2, fontweight="bold", y=0.96,
         )
         frames.append(fig_to_rgb(fig))
@@ -383,13 +386,13 @@ def render_7_2_px4_astar_bspline():
 
 
 # ==============================================================================
-# 7.3 Video 3: Complete 0 -> 75s Online Adaptive-Delay-MPC under Delay Jump
+# 7.3 Video 3: Complete 0 -> 75s Adaptive Delay-Pred under Delay Jump
 # ==============================================================================
 def render_7_3_adaptive_delay_mpc():
-    print("[7.3] Running full 75s simulation for Online Adaptive-Delay-MPC video...")
-    methods = ["DF-Baseline", "Fixed-Delay MPC (0.24s)", "Adaptive-Delay-MPC (Proposed)"]
+    print("[7.3] Running full 75s simulation for the adaptive delay-predictive tracker video...")
+    methods = [M_BASE, M_FIXED, M_ADAPT]
     res = {m: run_trial(m, seed=1, duration=75.0, wind_mps=5.0) for m in methods}
-    ad = res["Adaptive-Delay-MPC (Proposed)"]
+    ad = res[M_ADAPT]
     t = ad["t"]
     ref = ad["traj_ref"]
     n_tot = len(t)
@@ -398,11 +401,9 @@ def render_7_3_adaptive_delay_mpc():
     idxs = np.linspace(15, n_tot - 1, n_frames).astype(int)
     idxs = np.concatenate([idxs, np.full(24, n_tot - 1, dtype=int)])
 
-    cols = {
-        "DF-Baseline": "#F87171",
-        "Fixed-Delay MPC (0.24s)": "#FBBF24",
-        "Adaptive-Delay-MPC (Proposed)": "#38BDF8",
-    }
+    cols = {M_BASE: "#F87171", M_FIXED: "#FBBF24", M_ADAPT: "#38BDF8"}
+    rmse_txt = " / ".join(
+        f"{m.split(' (')[0]} {float(np.sqrt(np.mean(res[m]['pe_all'][150:] ** 2))):.1f} m" for m in methods)
 
     fig = plt.figure(figsize=(12.8, 7.2), dpi=100, facecolor=BG)
     gs = GridSpec(2, 2, width_ratios=[1.35, 1.0], height_ratios=[1.05, 0.95],
@@ -467,12 +468,12 @@ def render_7_3_adaptive_delay_mpc():
         ax_err.set_ylim(0, 380)
         ax_err.set_xlabel("Time (s)", fontsize=8)
         ax_err.set_ylabel("3D Error (m)", fontsize=8)
-        ax_err.set_title("三维跟踪误差实时曲线（5 种子 RMSE: 26.1 m vs 128.3 m / 147.6 m）",
+        ax_err.set_title(f"三维跟踪误差（本次 seed=1 RMSE: {rmse_txt}）",
                          color=TEXT_COL, fontsize=9.2, fontweight="bold")
         ax_err.legend(loc="upper left", fontsize=7.8, facecolor=PANEL_BG, edgecolor=GRID_COL, labelcolor=TEXT_COL)
 
         fig.suptitle(
-            "优化 3 完整对比演示: 未知时变延迟 (0.16 s → 0.72 s → 0.28 s) 在线辨识 + Adaptive-Delay-MPC",
+            "优化 3 对比演示: 未知时变延迟 (0.16 s → 0.72 s → 0.28 s) 在线辨识 + 自适应延迟预测跟踪",
             color="white", fontsize=12.2, fontweight="bold", y=0.96,
         )
         frames.append(fig_to_rgb(fig))

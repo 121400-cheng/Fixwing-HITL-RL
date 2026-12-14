@@ -1,19 +1,22 @@
 # -*- coding: utf-8 -*-
 """
-Optimization #1: Explicit Delay-Aware Residual RL (LeadPursuit + 4-Frame Residual PPO)
-  - Trains across 3 independent random seeds (10, 20, 30) to plot Mean +/- Std shaded learning curves.
-  - Exports best policy to d:\Fixwing\air_combat_1v1\policy_residual_rl_v2.onnx.
-  - Runs strict 4-way 100-episode ablation under 0.4s HITL delay vs. Reactive Blue F-16:
-      1) PurePursuit
-      2) Pure LeadPursuit (Heuristic Only)
-      3) Pure RL v2 (No Heuristic)
-      4) LeadPursuit + Residual RL (Proposed, ONNX)
+Delay-aware residual RL (LeadPursuit + 4-frame residual PPO), 3 independent training seeds.
+
+  - Trains seeds 10, 20, 30 and exports EVERY seed (policy_residual_rl_v2_seed{N}.onnx).
+    No seed is selected by training reward. ONNX_RES (used by the demo video) is simply
+    the first seed.
+  - 100-episode evaluation (0.4 s delay, reactive Blue, seeds 2000-2099) of:
+      1) PurePursuit  2) LeadPursuit (heuristic only)  3) Pure RL v2  4) Lead + Residual RL (each seed)
+  - Statistics: win rate with Fisher's exact test (binary outcome; Welch's t-test is not
+    appropriate for 0/1 data), ATA with Welch's t-test. For Lead + Residual RL the table
+    reports every seed, the across-seed mean +- std (n=3), and pooled tests (300 vs 100 episodes).
 """
 import os
 import sys
 import csv
 import math
 import time
+from pathlib import Path
 import numpy as np
 import torch
 import torch.nn as nn
@@ -26,17 +29,24 @@ from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import DummyVecEnv
 from stable_baselines3.common.callbacks import BaseCallback
 
-sys.path.insert(0, r"d:\Fixwing\air_combat_1v1")
-from jsbsim_1v1_v2_env import JSBSim1v1CombatV2Env
-from jsbsim_1v1_combat_env import wrap_pi
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from jsbsim_1v1_v2_env import JSBSim1v1CombatV2Env  # noqa: E402
+from jsbsim_1v1_combat_env import wrap_pi  # noqa: E402
 
 plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
-OUT_DIR = r"d:\Fixwing\air_combat_1v1"
-EXP_DIR = r"d:\Fixwing\paper_experiments"
+OUT_DIR = str(Path(__file__).resolve().parent)
+EXP_DIR = str(Path(__file__).resolve().parents[1] / "paper_experiments")
 os.makedirs(EXP_DIR, exist_ok=True)
-ONNX_RES = os.path.join(OUT_DIR, "policy_residual_rl_v2.onnx")
+TRAIN_SEEDS = [10, 20, 30]
+
+
+def onnx_res_path(seed: int) -> str:
+    return os.path.join(OUT_DIR, f"policy_residual_rl_v2_seed{seed}.onnx")
+
+
+ONNX_RES = onnx_res_path(TRAIN_SEEDS[0])
 ONNX_PURE = os.path.join(OUT_DIR, "policy_1v1_v2_pure_rl.onnx")
 CSV_OUT = os.path.join(EXP_DIR, "opt1_residual_rl_100ep.csv")
 PNG_OUT = os.path.join(EXP_DIR, "opt1_residual_rl_3seeds_eval.png")
@@ -122,7 +132,7 @@ def eval_policy(mode: str, seeds, delay_steps=2, onnx_path=None):
     env = ResidualCombatEnv(max_steps=150, delay_steps_range=(delay_steps, delay_steps)) if is_res \
         else JSBSim1v1CombatV2Env(max_steps=150, delay_steps_range=(delay_steps, delay_steps))
 
-    wins, atas, locks = [], [], []
+    wins, atas, locks, outcomes = [], [], [], []
     for s in seeds:
         obs, _ = env.reset(seed=s)
         ep_ata, max_lck = [], 0.0
@@ -147,20 +157,19 @@ def eval_policy(mode: str, seeds, delay_steps=2, onnx_path=None):
             if term or trunc:
                 break
         wins.append(1.0 if info["outcome"] == "win" else 0.0)
+        outcomes.append(info["outcome"])
         atas.append(float(np.mean(ep_ata)))
         locks.append(max_lck)
-    return np.array(wins), np.array(atas), np.array(locks)
+    return np.array(wins), np.array(atas), np.array(locks), outcomes
 
 
 def main():
-    train_seeds = [10, 20, 30]
+    train_seeds = TRAIN_SEEDS
     total_steps = 90_000  # Fast convergence since residual starts from strong LeadPursuit prior!
     grid_x = np.linspace(5000, total_steps, 40)
     seed_curves = []
-    best_model = None
-    best_final_r = -1e9
 
-    print(f"[Opt 1] Training 3-Seed Delay-Aware Residual RL ({total_steps:,} steps/seed)...")
+    print(f"[Opt 1] Training {len(train_seeds)}-seed delay-aware residual RL ({total_steps:,} steps/seed)...")
     t0 = time.time()
     for sd in train_seeds:
         vec_env = DummyVecEnv([
@@ -181,40 +190,65 @@ def main():
         interp_y = np.interp(grid_x, xs, ys_sm)
         seed_curves.append(interp_y)
         final_r = float(np.mean(ys[-15:]))
-        print(f"  Seed {sd}: done | last-15 avg reward = {final_r:.1f}")
-        if final_r > best_final_r:
-            best_final_r = final_r
-            best_model = model
+        export_onnx(model, onnx_res_path(sd))
+        print(f"  Seed {sd}: done | last-15 avg reward = {final_r:.1f} -> {onnx_res_path(sd)}")
 
-    export_onnx(best_model, ONNX_RES)
-    print(f"[Opt 1] 3-Seed training done in {time.time()-t0:.1f}s -> {ONNX_RES}")
+    print(f"[Opt 1] {len(train_seeds)}-seed training done in {time.time()-t0:.1f}s")
 
-    # Strict 4-way 100-episode ablation under 0.4s HITL delay vs Reactive Blue
+    # 100-episode evaluation under 0.4s HITL delay vs Reactive Blue (same 100 initial states for all)
     seeds_100 = list(range(2000, 2100))
-    print("[Opt 1 Eval N=100] Running 4-way ablation under 0.4s HITL delay vs Reactive Blue...")
-    modes = [
-        ("PurePursuit", None),
-        ("LeadPursuit", None),
-        ("Pure RL v2", ONNX_PURE),
-        ("Lead+ResidualRL", ONNX_RES),
-    ]
+    n_ep = len(seeds_100)
+    print(f"[Opt 1 Eval N={n_ep}] 0.4s HITL delay vs Reactive Blue...")
+    modes = [("PurePursuit", None), ("LeadPursuit", None), ("Pure RL v2", ONNX_PURE)]
+    modes += [(f"Lead+ResidualRL seed{sd}", onnx_res_path(sd)) for sd in train_seeds]
     res = {}
     for name, path in modes:
-        w, a, l = eval_policy(name, seeds_100, delay_steps=2, onnx_path=path)
+        mode = "Lead+ResidualRL" if name.startswith("Lead+ResidualRL") else name
+        w, a, l, outc = eval_policy(mode, seeds_100, delay_steps=2, onnx_path=path)
         res[name] = (w, a, l)
-        print(f"  {name:18s} | Win={w.mean()*100:5.1f}% | MeanATA={a.mean():4.1f}° ± {a.std():4.1f}° | MaxLock={l.mean():.2f}s")
+        print(f"  {name:24s} | Win={w.mean()*100:5.1f}% | Loss={100.0 * outc.count('loss') / n_ep:4.1f}% | "
+              f"Crash={100.0 * outc.count('crash') / n_ep:4.1f}% | "
+              f"MeanATA={a.mean():4.1f}° ± {a.std(ddof=1):4.1f}° | MaxLock={l.mean():.2f}s")
 
-    # Welch t-test & two-proportion z-test: Lead+ResidualRL vs Pure LeadPursuit
-    _, p_win = stats.ttest_ind(res["Lead+ResidualRL"][0], res["LeadPursuit"][0], equal_var=False)
-    _, p_ata = stats.ttest_ind(res["Lead+ResidualRL"][1], res["LeadPursuit"][1], equal_var=False)
-    print(f"[Opt 1 Stats] Lead+ResidualRL vs Pure LeadPursuit: p_win={p_win:.3e}, p_ATA={p_ata:.3e}")
+    res_names = [f"Lead+ResidualRL seed{sd}" for sd in train_seeds]
+    lead_w, lead_a = res["LeadPursuit"][0], res["LeadPursuit"][1]
+
+    def fisher_p(w_a, w_b):
+        table = [[int(w_a.sum()), len(w_a) - int(w_a.sum())], [int(w_b.sum()), len(w_b) - int(w_b.sum())]]
+        return stats.fisher_exact(table)[1]
+
+    def welch_p(a, b):
+        return stats.ttest_ind(a, b, equal_var=False).pvalue
+
+    seed_wr = np.array([res[n][0].mean() * 100.0 for n in res_names])
+    seed_ata = np.array([res[n][1].mean() for n in res_names])
+    pooled_w = np.concatenate([res[n][0] for n in res_names])
+    pooled_a = np.concatenate([res[n][1] for n in res_names])
+    p_win = fisher_p(pooled_w, lead_w)
+    p_ata = welch_p(pooled_a, lead_a)
+    print(f"[Opt 1 Stats] Residual RL across seeds: Win={seed_wr.mean():.1f} ± {seed_wr.std(ddof=1):.1f}% "
+          f"| MeanATA={seed_ata.mean():.2f} ± {seed_ata.std(ddof=1):.2f}° (n={len(res_names)} seeds)")
+    print(f"[Opt 1 Stats] Pooled {len(pooled_w)} vs LeadPursuit {len(lead_w)} episodes: "
+          f"p_win(Fisher)={p_win:.3e}, p_ATA(Welch)={p_ata:.3e}")
 
     with open(CSV_OUT, "w", newline="", encoding="utf-8") as f:
         wr = csv.writer(f)
-        wr.writerow(["Method", "Episodes", "Delay_s", "Win_Rate", "Mean_ATA_deg", "Max_Lock_s", "p_vs_Lead_Win"])
+        wr.writerow(["Method", "Episodes", "Delay_s", "Win_Rate", "Mean_ATA_deg", "Max_Lock_s",
+                     "p_vs_Lead_Win_Fisher", "p_vs_Lead_ATA_Welch"])
         for name, (w, a, l) in res.items():
-            pv = "-" if name == "LeadPursuit" else f"{stats.ttest_ind(w, res['LeadPursuit'][0], equal_var=False)[1]:.3e}"
-            wr.writerow([name, 100, "0.4", f"{w.mean()*100:.1f}%", f"{a.mean():.2f} ± {a.std():.2f}", f"{l.mean():.2f} ± {l.std():.2f}", pv])
+            base = name == "LeadPursuit"
+            wr.writerow([name, len(w), "0.4", f"{w.mean()*100:.1f}%", f"{a.mean():.2f} ± {a.std(ddof=1):.2f}",
+                         f"{l.mean():.2f} ± {l.std(ddof=1):.2f}",
+                         "-" if base else f"{fisher_p(w, lead_w):.3e}", "-" if base else f"{welch_p(a, lead_a):.3e}"])
+        wr.writerow(["Lead+ResidualRL across-seed mean ± std (n=3 seeds)", n_ep * len(res_names), "0.4",
+                     f"{seed_wr.mean():.1f} ± {seed_wr.std(ddof=1):.1f}%",
+                     f"{seed_ata.mean():.2f} ± {seed_ata.std(ddof=1):.2f}", "-", "-", "-"])
+        wr.writerow(["Lead+ResidualRL pooled", len(pooled_w), "0.4", f"{pooled_w.mean()*100:.1f}%",
+                     f"{pooled_a.mean():.2f} ± {pooled_a.std(ddof=1):.2f}", "-", f"{p_win:.3e}", f"{p_ata:.3e}"])
+
+    # For the plot, Lead+ResidualRL is shown pooled over the three seeds.
+    res["Lead+ResidualRL"] = (pooled_w, pooled_a, np.concatenate([res[n][2] for n in res_names]))
+    modes = [("PurePursuit", None), ("LeadPursuit", None), ("Pure RL v2", None), ("Lead+ResidualRL", None)]
 
     # 3-panel publication plot: (a) 3-Seed Shaded Learning Curve, (b) 4-way Win Rate, (c) Mean ATA Boxplot
     fig, axs = plt.subplots(1, 3, figsize=(14.5, 4.5), dpi=220)
@@ -234,7 +268,7 @@ def main():
     for b, v in zip(bars, wrs):
         axs[1].text(b.get_x() + b.get_width()/2, v + 2.0, f"{v:.1f}%", ha="center", fontweight="bold", fontsize=9)
     axs[1].set_ylim(0, 115); axs[1].set_ylabel("Win Rate (%)")
-    axs[1].set_title(f"(b) 100 局四方消融胜率 (p={p_win:.2e})")
+    axs[1].set_title(f"(b) 胜率（残差 RL 为 3 种子合并；Fisher p={p_win:.2e}）")
     axs[1].grid(True, axis="y", ls="--", alpha=0.45)
 
     bp = axs[2].boxplot([res[n][1] for n in names],
@@ -242,7 +276,7 @@ def main():
                         patch_artist=True, showfliers=False, medianprops=dict(color="#111827", lw=1.8))
     for p, c in zip(bp["boxes"], cols):
         p.set_facecolor(c); p.set_alpha(0.75)
-    axs[2].set_ylabel("Mean ATA (°)"); axs[2].set_title(f"(c) 平均瞄准角 ATA 对比 (p={p_ata:.2e})")
+    axs[2].set_ylabel("Mean ATA (°)"); axs[2].set_title(f"(c) 平均瞄准角 ATA（Welch p={p_ata:.2e}）")
     axs[2].grid(True, axis="y", ls="--", alpha=0.45)
 
     plt.tight_layout()

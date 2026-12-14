@@ -28,7 +28,7 @@ import matplotlib.pyplot as plt
 plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
-OUT_DIR = r"d:\Fixwing\paper_experiments"
+OUT_DIR = os.path.dirname(os.path.abspath(__file__))
 os.makedirs(OUT_DIR, exist_ok=True)
 CSV_OUT = os.path.join(OUT_DIR, "exp1_metrics_table.csv")
 PNG_OUT = os.path.join(OUT_DIR, "exp1_delay_wind_comparison.png")

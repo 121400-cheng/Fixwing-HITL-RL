@@ -15,6 +15,7 @@ Usage (after fixed-wing is airborne and loitering in QGC):
 import argparse
 import csv
 import math
+import os
 import time
 
 import rclpy
@@ -304,7 +305,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=["attitude", "position"], default="attitude")
     parser.add_argument("--duration", type=float, default=35.0)
-    parser.add_argument("--log", type=str, default="/mnt/d/Fixwing/ros2_offboard_log.csv")
+    parser.add_argument("--log", type=str, default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "ros2_offboard_log.csv"))
     args, _ = parser.parse_known_args()
 
     rclpy.init()

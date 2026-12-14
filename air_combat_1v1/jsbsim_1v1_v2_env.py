@@ -1,19 +1,82 @@
 # -*- coding: utf-8 -*-
 """
 Upgraded 1v1 Fixed-Wing Air Combat Environment (v2) implementing RL Optimizations #2-#5:
-  #2 Reactive Rule Opponent (defensive break turns + counter-pursuit) + PFSP Self-Play Opponent Pool
-  #3 Redesigned Reward: ATA/AA/WEZ + Specific Energy (h + V^2/2g) + Enemy-Lock Penalty + Stall/G Penalty
+  #2 Reactive Rule Opponent (defensive break turns + counter-pursuit) + self-play opponent pool
+     (sampling weights are supplied by the trainer; train_1v1_v2_pfsp.py uses win-rate PFSP)
+  #3 Redesigned Reward: ATA/AA/WEZ + Specific Energy (h + V^2/2g) + Enemy-Lock Penalty + Stall Penalty
   #4 Delay-Aware Observation: 4-Frame History Stacking + Previous Action (76-dim) for non-Markovian HITL delay
-  #5 Dimensionless Normalization: scaled by V_cruise and R_ref = V_cruise^2 / g (zero manual retuning across aircraft!)
+  #5 Normalization: distances by R_ref = V_cruise^2 / g and speeds by V_cruise. Note: V_cruise,
+     the 600 m energy scale, and h_ref are F-16 constants, so another airframe needs its own values.
 """
 import math
+import sys
 from collections import deque
+from pathlib import Path
 import numpy as np
 import gymnasium as gym
 from gymnasium import spaces
-from jsbsim_1v1_combat_env import F16Unit, compute_combat_geometry, wrap_pi
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from jsbsim_1v1_combat_env import F16Unit, compute_combat_geometry, wrap_pi, LOCK_WIN_S  # noqa: E402
 
 G = 9.81
+
+# ---- reward_mode="v3" (2026-12-13) -------------------------------------------------------
+# Problem with the v2 reward: the shaping terms (aim/tail/range/energy, +2..3 per step when
+# well placed) are paid EVERY step, while a win pays +35 and ENDS the episode, i.e. it forfeits
+# all later shaping (~12 steps' worth). Staying behind the opponent without completing the lock
+# therefore earns more return than winning, which matches the observed 82% draws with low ATA
+# and short lock time. v3 keeps the same terms but pays them as potential-based shaping
+# F = gamma * Phi(s') - Phi(s) (Ng et al., 1999): the shaping telescopes over an episode, so
+# prolonging the fight earns nothing. Lock progress is part of Phi, a small per-step time cost
+# makes draws cost something, and crash is now as bad as loss (v2: crash -30 > loss -35, so a
+# crash was the cheaper way out of being locked). Outcome rules (WEZ, lock time, crash limits)
+# are unchanged, so win/loss/draw numbers stay directly comparable with v2.
+V3_GAMMA = 0.99          # must match PPO gamma
+V3_LOCK_POTENTIAL = 10.0  # Phi gain per full lock (red_lock / LOCK_WIN_S)
+V3_TIME_COST = 0.05
+V3_WIN, V3_LOSS, V3_CRASH = 50.0, -50.0, -50.0
+
+
+def reactive_blue_action(b_st, r_st, t_sec: float):
+    """
+    Reactive tactical opponent (normalized v2 action):
+      - If threatened (Red behind Blue & within 1150 m): hard break turn toward Red's side + altitude change.
+      - If offensive (Red in front of Blue): counter-pursue Red.
+      - Otherwise: tactical weave while conserving energy.
+    """
+    dist, b_ata, b_aa, _ = compute_combat_geometry(b_st, r_st)
+    _, r_ata, r_aa, _ = compute_combat_geometry(r_st, b_st)
+    rel_r = r_st["pos"] - b_st["pos"]
+    d_psi = wrap_pi(math.atan2(rel_r[0], rel_r[1]) - b_st["yaw"])
+
+    if dist < 1150.0 and math.degrees(r_ata) < 40.0 and math.degrees(r_aa) < 75.0:
+        break_sign = 1.0 if d_psi >= 0 else -1.0
+        cmd_r = break_sign * math.radians(58.0)
+        alt_tgt = 1750.0 if (int(t_sec / 6.0) % 2 == 0) else 1380.0
+        cmd_p = float(np.clip(0.004 * (alt_tgt - b_st["pos"][2]), math.radians(-14), math.radians(16)))
+        cmd_t = 0.85
+    elif math.degrees(b_ata) < 65.0:
+        cmd_r = float(np.clip(2.0 * d_psi, math.radians(-58.0), math.radians(58.0)))
+        cmd_p = float(np.clip(0.0045 * rel_r[2], math.radians(-14), math.radians(16)))
+        cmd_t = 0.78
+    else:
+        cmd_r = math.radians(40.0) * math.sin(0.35 * t_sec)
+        cmd_p = float(np.clip(0.004 * (1550.0 - b_st["pos"][2]), math.radians(-12), math.radians(14)))
+        cmd_t = 0.68
+
+    return np.array([
+        np.clip(cmd_r / math.radians(65.0), -1.0, 1.0),
+        np.clip(cmd_p / math.radians(20.0), -1.0, 1.0),
+        np.clip((cmd_t - 0.725) / 0.275, -1.0, 1.0),
+    ], dtype=np.float32)
+
+
+def map_action_v2(act):
+    """v2 action mapping: roll +-65 deg, pitch +-20 deg, throttle 0.725 +- 0.275."""
+    act = np.clip(np.asarray(act, dtype=np.float32), -1.0, 1.0)
+    return (float(act[0]) * math.radians(65.0), float(act[1]) * math.radians(20.0),
+            0.725 + 0.275 * float(act[2]))
 
 
 class JSBSim1v1CombatV2Env(gym.Env):
@@ -28,8 +91,21 @@ class JSBSim1v1CombatV2Env(gym.Env):
         delay_steps_range=(0, 3),   # 0.0s .. 0.6s random HITL delay
         opponent_pool=None,         # list of callable(obs_76) -> action_3
         pfsp_probs=None,
+        pool_prob: float = 0.70,    # probability of drawing a pool opponent instead of the reactive rule
+        reward_mode: str = "v2",    # "v2" = original (reproduces published runs), "v3" = see top of file
+        start: str = "offensive",   # initial geometry, see reset(); "offensive" = original
+        blue_vc_kts=(245.0, 245.0),  # Blue initial airspeed range; (245, 245) = original
     ):
         super().__init__()
+        if reward_mode not in ("v2", "v3"):
+            raise ValueError(f"reward_mode must be 'v2' or 'v3', got {reward_mode!r}")
+        if start not in ("offensive", "neutral", "defensive", "mixed"):
+            raise ValueError(f"unknown start {start!r}")
+        self.reward_mode = reward_mode
+        self.start = start
+        self.blue_vc_kts = (float(blue_vc_kts[0]), float(blue_vc_kts[1]))
+        self.active_start = start
+        self._phi = 0.0
         self.substeps = max(1, sim_hz // control_hz)
         self.dt_sim = 1.0 / sim_hz
         self.dt_ctrl = self.substeps * self.dt_sim
@@ -38,6 +114,7 @@ class JSBSim1v1CombatV2Env(gym.Env):
         self.delay_steps_range = delay_steps_range
         self.opponent_pool = opponent_pool or []
         self.pfsp_probs = pfsp_probs
+        self.pool_prob = pool_prob
 
         # Dimensionless reference scales (F-16 cruise ~140 m/s -> R_ref ~ 2000 m)
         self.v_cruise = 140.0
@@ -109,48 +186,19 @@ class JSBSim1v1CombatV2Env(gym.Env):
         ], dtype=np.float32)
         return frame, dist, ata, aa
 
+    def _potential(self, r_st, dist, ata, aa):
+        """v3 shaping potential: the v2 per-step position terms plus lock progress."""
+        e_spec = r_st["pos"][2] + 0.5 * (r_st["airspeed"] ** 2) / G
+        return (1.2 * math.cos(ata) + 0.8 * math.cos(aa)
+                + 0.6 * math.exp(-((dist - 500.0) / 450.0) ** 2)
+                + 0.35 * math.exp(-((e_spec - self.e_ref) / 500.0) ** 2)
+                + V3_LOCK_POTENTIAL * (self.red_lock - self.blue_lock) / LOCK_WIN_S)
+
     def _reactive_blue_action(self, b_st, r_st, t_sec: float):
-        """
-        Reactive tactical opponent:
-          - If threatened (Red behind Blue & within 1200m): hard defensive break turn INTO the threat + altitude change.
-          - If offensive (Red in front of Blue): counter-pursue Red to lock WEZ!
-          - Otherwise: tactical weave while conserving energy.
-        """
-        dist, b_ata, b_aa, _ = compute_combat_geometry(b_st, r_st)
-        _, r_ata, r_aa, _ = compute_combat_geometry(r_st, b_st)
-        rel_r = r_st["pos"] - b_st["pos"]
-        d_psi = wrap_pi(math.atan2(rel_r[0], rel_r[1]) - b_st["yaw"])
-
-        if dist < 1150.0 and math.degrees(r_ata) < 40.0 and math.degrees(r_aa) < 75.0:
-            # Threatened! Break turn hard toward Red's side to spoil Red's firing solution
-            break_sign = 1.0 if d_psi >= 0 else -1.0
-            cmd_r = break_sign * math.radians(58.0)
-            alt_tgt = 1750.0 if (int(t_sec / 6.0) % 2 == 0) else 1380.0
-            cmd_p = float(np.clip(0.004 * (alt_tgt - b_st["pos"][2]), math.radians(-14), math.radians(16)))
-            cmd_t = 0.85
-        elif math.degrees(b_ata) < 65.0:
-            # Offensive counter-pursuit!
-            cmd_r = float(np.clip(2.0 * d_psi, math.radians(-58.0), math.radians(58.0)))
-            cmd_p = float(np.clip(0.0045 * rel_r[2], math.radians(-14), math.radians(16)))
-            cmd_t = 0.78
-        else:
-            # Tactical weave
-            cmd_r = math.radians(40.0) * math.sin(0.35 * t_sec)
-            cmd_p = float(np.clip(0.004 * (1550.0 - b_st["pos"][2]), math.radians(-12), math.radians(14)))
-            cmd_t = 0.68
-
-        return np.array([
-            np.clip(cmd_r / math.radians(65.0), -1.0, 1.0),
-            np.clip(cmd_p / math.radians(20.0), -1.0, 1.0),
-            np.clip((cmd_t - 0.725) / 0.275, -1.0, 1.0),
-        ], dtype=np.float32)
+        return reactive_blue_action(b_st, r_st, t_sec)
 
     def _map_action(self, act):
-        act = np.clip(np.asarray(act, dtype=np.float32), -1.0, 1.0)
-        cmd_r = float(act[0]) * math.radians(65.0)
-        cmd_p = float(act[1]) * math.radians(20.0)
-        cmd_t = 0.725 + 0.275 * float(act[2])
-        return cmd_r, cmd_p, cmd_t
+        return map_action_v2(act)
 
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
@@ -160,8 +208,8 @@ class JSBSim1v1CombatV2Env(gym.Env):
         self.red_prev_act = np.zeros(3, dtype=np.float32)
         self.blue_prev_act = np.zeros(3, dtype=np.float32)
 
-        # Select opponent: PFSP from opponent pool (70%) or reactive rule opponent (30%)
-        if self.opponent_pool and self.np_random.random() < 0.70:
+        # Select opponent: pool snapshot (pool_prob) or reactive rule opponent
+        if self.opponent_pool and self.np_random.random() < self.pool_prob:
             probs = self.pfsp_probs if self.pfsp_probs is not None else np.ones(len(self.opponent_pool)) / len(self.opponent_pool)
             self.active_opp_idx = int(self.np_random.choice(len(self.opponent_pool), p=probs))
             self.active_opp_policy = self.opponent_pool[self.active_opp_idx]
@@ -169,16 +217,35 @@ class JSBSim1v1CombatV2Env(gym.Env):
             self.active_opp_idx = -1
             self.active_opp_policy = None
 
-        # Symmetric / varied BFM initial conditions
+        # Initial geometry. "offensive" is the original (Blue ahead of Red, similar heading, so
+        # Red starts with the advantage) and consumes the RNG exactly as before.
+        #   neutral   : head-on, Blue 1.5-2.2 km ahead flying toward Red.
+        #   defensive : Blue 650-1150 m BEHIND Red, nose roughly on Red (Red must survive first).
+        #   mixed     : one of the three, uniformly (used for the hard training distribution).
+        start = self.start
+        if start == "mixed":
+            start = ("offensive", "neutral", "defensive")[int(self.np_random.integers(0, 3))]
+        self.active_start = start
         r_hdg = float(self.np_random.uniform(0.0, 360.0))
-        b_dist = float(self.np_random.uniform(650.0, 1150.0))
-        side = 1.0 if self.np_random.random() < 0.5 else -1.0
-        b_off = math.radians(r_hdg + side * float(self.np_random.uniform(20.0, 65.0)))
-        b_hdg = (r_hdg + side * float(self.np_random.uniform(10.0, 55.0))) % 360.0
+        if start == "offensive":
+            b_dist = float(self.np_random.uniform(650.0, 1150.0))
+            side = 1.0 if self.np_random.random() < 0.5 else -1.0
+            b_off = math.radians(r_hdg + side * float(self.np_random.uniform(20.0, 65.0)))
+            b_hdg = (r_hdg + side * float(self.np_random.uniform(10.0, 55.0))) % 360.0
+        elif start == "neutral":
+            b_dist = float(self.np_random.uniform(1500.0, 2200.0))
+            b_off = math.radians(r_hdg + float(self.np_random.uniform(-15.0, 15.0)))
+            b_hdg = (r_hdg + 180.0 + float(self.np_random.uniform(-20.0, 20.0))) % 360.0
+        else:  # defensive
+            b_dist = float(self.np_random.uniform(650.0, 1150.0))
+            b_off = math.radians(r_hdg + 180.0 + float(self.np_random.uniform(-35.0, 35.0)))
+            b_hdg = (r_hdg + float(self.np_random.uniform(-25.0, 25.0))) % 360.0
         b_alt = 1500.0 + float(self.np_random.uniform(-140.0, 140.0))
+        lo, hi = self.blue_vc_kts
+        b_vc = float(self.np_random.uniform(lo, hi)) if hi > lo else lo
 
         self.red.reset(0.0, 0.0, 1500.0, r_hdg, vc_kts=265.0)
-        self.blue.reset(b_dist * math.sin(b_off), b_dist * math.cos(b_off), b_alt, b_hdg, vc_kts=245.0)
+        self.blue.reset(b_dist * math.sin(b_off), b_dist * math.cos(b_off), b_alt, b_hdg, vc_kts=b_vc)
 
         r_st, b_st = self.red.get_state(), self.blue.get_state()
         r_f, dist, ata, aa = self._single_frame(r_st, b_st, self.red_prev_act)
@@ -194,6 +261,7 @@ class JSBSim1v1CombatV2Env(gym.Env):
         d_lo, d_hi = self.delay_steps_range
         d_steps = int(self.np_random.integers(d_lo, d_hi + 1)) if d_hi >= d_lo else 0
         self.cmd_queue = deque([(0.0, 0.0, 0.72)] * d_steps)
+        self._phi = self._potential(r_st, dist, ata, aa)
 
         return np.concatenate(list(self.red_hist)), {"dist": dist, "opp_idx": self.active_opp_idx, "delay_steps": d_steps}
 
@@ -250,7 +318,14 @@ class JSBSim1v1CombatV2Env(gym.Env):
         r_stall = -2.0 if r_st["airspeed"] < 90.0 else 0.0
         r_smooth = -0.06 * float(np.sum((action - self.red_prev_act) ** 2))
 
-        reward = r_aim + r_tail + r_range + r_wez + r_threat + r_energy + r_stall + r_smooth
+        if self.reward_mode == "v3":
+            phi_next = self._potential(r_st, dist, r_ata, r_aa)
+            reward = V3_GAMMA * phi_next - self._phi - V3_TIME_COST + r_stall + r_smooth
+            self._phi = phi_next
+            bonus = {"win": V3_WIN, "loss": V3_LOSS, "crash": V3_CRASH}
+        else:
+            reward = r_aim + r_tail + r_range + r_wez + r_threat + r_energy + r_stall + r_smooth
+            bonus = {"win": 35.0, "loss": -35.0, "crash": -30.0}
         self.red_prev_act = action.copy()
         self.blue_prev_act = np.asarray(b_act, dtype=np.float32)
 
@@ -258,18 +333,15 @@ class JSBSim1v1CombatV2Env(gym.Env):
         truncated = self.step_count >= self.max_steps
         outcome = "draw"
 
-        if self.red_lock >= 2.2:
-            reward += 35.0
-            terminated = True
+        if self.red_lock >= LOCK_WIN_S - 1e-9:
             outcome = "win"
-        elif self.blue_lock >= 2.2:
-            reward -= 35.0
-            terminated = True
+        elif self.blue_lock >= LOCK_WIN_S - 1e-9:
             outcome = "loss"
         elif r_st["pos"][2] < 350.0 or r_st["pos"][2] > 3500.0 or r_st["airspeed"] < 70.0:
-            reward -= 30.0
-            terminated = True
             outcome = "crash"
+        if outcome != "draw":
+            reward += bonus[outcome]
+            terminated = True
 
         info = {
             "outcome": outcome,

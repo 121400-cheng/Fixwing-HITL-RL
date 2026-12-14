@@ -3,6 +3,8 @@
 单架固定翼飞行器半实物仿真（HITL）与强化学习跨域验证平台，面向**强化学习空战/任务决策**与**固定翼三维轨迹规划**算法验证。
 
 > 📋 **各成果看点、实测指标与组会汇报话术汇总**：请查看 [成果汇报与展示分析.md](成果汇报与展示分析.md)
+>
+> ⚠️ **2026-12-11 代码修订（见 [代码分析报告.md](代码分析报告.md)）**：训练/部署观测统一、实验去混杂、统计方法修正。标注 **【待重跑】** 的数字来自修订前的代码，不能再引用；按 [RERUN_CHECKLIST.md](RERUN_CHECKLIST.md) 重跑后替换。各图/动图同理，在重跑前仍是旧版本。2026-12-11 已重跑并更新：第 2 阶段单机 RL、6.1、6.2、7.2、7.3（含对应图和动图）。实验二、6.3、7.1（空战、PFSP、残差 RL）尚未重跑，仍为【待重跑】。
 
 ## ✨ 核心进展与演示
 
@@ -16,10 +18,12 @@
 
 ---
 
-### 2. 第二阶段：JSBSim 6-DOF 强化学习训练 + ONNX 零样本跨域实飞（Sim-to-PX4）
-- 基于 `jsbsim` 封装对齐 PX4 Offboard `[滚转, 俯仰, 油门]` 接口的 6-DOF Gymnasium 环境（支持 `c172p` / `f16` 切换，内置 50 Hz 姿态内环 PD 及风场/动作延迟域随机化，单核速度 > 3,000 RL-steps/s）；
-- 使用 **PPO** 离线训练 180,000 步并导出轻量化 ONNX 策略模型 `policy_jsbsim_fixwing.onnx`（单步推理耗时仅 **`0.095 ms`**）；
-- 未经微调直接加载至 ROS 2 节点接管 PX4 + Gazebo 固定翼，成功完成零样本三维目标拦截与自动切换。
+### 2. 第二阶段：JSBSim 6-DOF 强化学习训练 + ONNX 跨域部署（Sim-to-PX4）
+- 基于 `jsbsim` 封装对齐 PX4 Offboard `[滚转, 俯仰, 油门]` 接口的 6-DOF Gymnasium 环境（支持 `c172p` / `f16`，内置 50 Hz 姿态内环 PD 及风场/动作延迟域随机化）；
+- **观测与动作映射由 `fixwing_common/fixedwing_obs.py` 唯一定义**，训练环境和 ROS 2 部署节点共用同一份代码。距离按参考转弯半径 `R_ref = V²/(g·tan35°)`、速度按巡航速度无量纲化，c172p（R_ref≈348 m）训练的策略飞 gz_rc_cessna（R_ref≈47 m）时不再手改任何系数；机型差异只体现在 `AircraftProfile`（巡航速度、安全高度带、油门标定）中；
+- 决策频率训练与部署一致（5 Hz，部署节点 20 Hz 推送设定点并保持动作）；ONNX 旁附 `policy_jsbsim_fixwing.json`，观测版本不符时节点拒绝运行；
+- 部署节点补齐与 A* 节点相同的反馈新鲜度检查、Offboard 进入确认、故障锁存和 Hold 交接；低空保护触发次数写入日志；
+- **2026-12-11 重跑（obs v2）：** c172p 上 PPO 训练 180,000 步（seed 42），ONNX 离线评估 300 步、总奖励 591.5、捕获 3 个三维航点。同一模型在 gz_rc_cessna SITL 上捕获 3 个目标，平均推理 0.160 ms，低空保护接管 0.0% 控制周期，结束后 PX4 确认 Hold。以上为单次训练、单次实飞的结果。旧版“零样本”表述（obs v1，部署端手工缩放 9 项系数）作废。
 
 ![Sim-to-PX4 3D Pursuit Demo](sim2px4_onnx_demo.gif)
 
@@ -29,7 +33,7 @@
 
 ### 3. 核心算法拓展 A：双机 JSBSim 6-DOF 1v1 红蓝空战对抗（F-16 3D 缠斗）
 - 构建双 F-16 6-DOF 近距格斗环境（`air_combat_1v1/jsbsim_1v1_combat_env.py`），内置大坡度协调过载拉杆、蓝机三维爬升/俯冲蛇形规避，以及标准 **ATA（瞄准角）/ AA（进入角）/ WEZ（尾追锁定区）** 判定；
-- PPO 训练并导出 `policy_1v1_f16.onnx`，在 20.2 秒激烈三维缠斗中持续锁定 **`5.3 s`** 胜出。
+- PPO 训练并导出 `policy_1v1_f16.onnx`，单局演示见下图（单局演示不代表统计表现，统计评测见实验二）。蓝机为固定正弦蛇形脚本，不对红机做出反应。
 
 ![1v1 F-16 Dogfight 3D Demo](air_combat_1v1/dogfight_1v1_demo.gif)
 
@@ -49,15 +53,16 @@
 
 ### 5. 论文级定量对比与消融实验（`paper_experiments/`）
 
-#### 实验一：0.6 s 随机延迟 + 5 m/s 侧风下三维轨迹跟踪消融对比（NND vs. NSD vs. GD-DF）
-- 在 JSBSim 6-DOF 固定翼上跨 4 组随机系统延迟（`0.0 / 0.2 / 0.4 / 0.6 s`）对比 **Baseline DF (NND)**、**固定前瞻 (NSD)** 与 **高斯分布式延迟补偿 + 抗风向量场 (GD-DF)**：在 `0.6 s` 延迟下 **GD-DF 降低 11.6% 三维位置 RMSE**，并在全延迟区间稳定领先。
+#### 实验一（旧版，已由 6.1 取代）：NND vs. NSD vs. GD-DF
+- 旧版消融（`exp1_delay_wind_ablation.py`）各方法增益不统一，结论以 6.1 节严格控变量版本为准，此处 11.6% 不再引用。
 
 ![Exp 1 3-Way Ablation Animation](paper_experiments/exp1_ablation_demo.gif)
 
 ![Exp 1 Delay and Wind Ablation](paper_experiments/exp1_delay_wind_comparison.png)
 
-#### 实验二：理想 SITL vs. 0.6 s 延迟 HITL 下 1v1 空战决策分屏对比（144 局统计评测）
-- 在双 F-16 6-DOF 环境下开展 24 随机初始态势 × 3 算法 × 2 延迟工况统计评测：**PPO-DR (ONNX)** 在 SITL 胜率达 **95.8%**，在 `0.6 s` HITL 延迟下保持 **91.7% 胜率**与最低平均瞄准角 ATA（`33.2°`），单步推理仅 **`0.106 ms`**。
+#### 实验二（已重写）：SITL (0 s) vs. HITL (0.6 s) 1v1 空战基准
+- 旧版“PPO-DR (ONNX)”实际是增益更大（2.6 vs 2.2）、限幅更宽（68° vs 62°）、且已知延迟的提前量制导 + 小幅 RL 残差，95.8% / 91.7% 胜率不能归因于 RL，**已撤下**；下方旧动图同属此版本。
+- 新版（`exp2_air_combat_benchmark.py`）：PurePursuit / LeadPursuit 使用完全相同的增益与限幅；RL 项为 v1 PPO 策略单独输出控制量；对手分固定蛇形脚本与反应式蓝机两种；每格 N=100，分别报告胜/负/坠机/平局，胜率用 Fisher 精确检验，ATA 用 Welch t 检验。**【待重跑】**
 
 ![Exp 2 Split-Screen 1v1 Combat Animation](paper_experiments/exp2_combat_ablation_demo.gif)
 
@@ -65,24 +70,31 @@
 
 ---
 
-### 6. 审稿级严谨优化版实验（严格控变量 + 大样本 + 显著性检验）
+### 6.优化版实验（严格控变量 + 大样本 + 显著性检验）
 
-#### 6.1 轨迹跟踪严格控变量公平消融（所有方法 100% 相同增益 `KP=0.25, KV=0.75`）
-- 无延迟时基线与 `Delay-MPC` 误差严格相等（`32.93 m`）；在 `0.6 s` 真实延迟 + `5 m/s` 侧风下，**Delay-MPC 将三维位置 RMSE 净降低 `63.6%`**（`77.67 m → 28.26 m`），`0.8 s` 延迟下有效抑制发散振荡。
+#### 6.1 轨迹跟踪延迟补偿消融（所有方法相同增益 `KP=0.25, KV=0.75`，5 种子）
+- 方法改名为 **Delay-Pred**（常速状态预测 + PD/微分平坦跟踪，无滚动优化，不称 MPC）。
+- 新增 `Delay-Pred (τ̂=0.4s)`：无论真实延迟多少都按 0.4 s 补偿，用于衡量延迟失配下的鲁棒性。
+- **2026-12-11 重跑结果（风 5 m/s，位置 RMSE，均值 ± 标准差）：** 延迟预测**只在大延迟下有收益**。0.6 s 时，已知 τ 预测 28.26 ± 2.03 m、τ̂=0.4 s 预测 24.47 ± 1.01 m，DF-Baseline 77.67 ± 52.26 m，分别降低 63.6% 和 68.5%。0.8 s 时，已知 τ 为 90.32 ± 55.32 m（DF 172.84 m，降低 47.7%，但方差很大），τ̂=0.4 s 仅降低 4.3%。**小延迟下反而变差**：0.2 s 时已知 τ 比 DF 高 22.5%，0.4 s 时高 84.7%（39.81 vs 21.55 m）。因此“延迟预测降低跟踪误差”只能限定在 ≥ 0.6 s 的条件下表述。0.6 s 时失配的 τ̂ 优于已知真值，原因尚未查明。
 
 ![Strict Fair Ablation Animation](paper_experiments/exp1_fair_ablation_demo.gif)
 
 ![Strict Fair Ablation](paper_experiments/exp1_fair_ablation.png)
 
-#### 6.2 50 个随机密集三维障碍场景大样本统计（A\* + 三次 B 样条 + 1 Hz 重规划 + 延迟 MPC）
-- 在 `0.3 s` 延迟 + `4 m/s` 侧风下对比反应式 APF 与完整规划架构：**A\* + B-Spline + Delay-MPC 实现 `100.0%`（50/50）零碰撞成功率**（APF 仅 `52.0%`），最小安全裕度 **`13.1 ± 2.3 m`**（APF `5.0 ± 7.6 m`），Welch t 检验 **$p = 1.29 \times 10^{-9}$**。
+#### 6.2 50 个随机障碍场景统计（A\* + 三次 B 样条 vs. 反应式 APF）
+- 基准现在直接调用实飞节点的同一份规划/制导代码（`traj_planning_3d/astar_bspline_core.py`），两种方法共用同一延迟预测 L1 跟踪律、同一 34° 坡度限制和同一 5 m 到达半径，唯一差别是参考生成（全局规划 vs. 向量场）。
+- 两种延迟工况：真实延迟 0.32 s（接近预测器假设的 0.30 s；延迟按 40 ms 控制步取整）和 0.48 s（失配）。仿真为带一阶姿态滞后的运动学质点模型，不是 JSBSim。成功率用 Fisher 精确检验。
+- 旧数字（100% vs 52%、p = 1.29e-9）来自增益不同、且与实飞代码不同源的旧脚本，作废。
+- **2026-12-11 重跑结果（N=50/工况）：** 成功率 A\* 46% vs APF 72%（τ=0.32 s，Fisher p = 0.014）；τ=0.48 s 时 46% vs 68%（p = 0.043）。**A\* 成功率显著低于 APF**。但 A\* 碰撞率为 0%，APF 为 28% / 32%；A\* 的最小净空 20.28 ± 1.25 m，APF 7.51 ± 8.08 m（Welch p = 3.1e-15）。A\* 的 27 次失败全部是**初始规划失败**（规划器找不到满足 34° 坡度的曲线而拒绝起飞），只要规划成功的 23 个场景全部到达。
+- 规划失败原因（本地复现，27/50 一致）：失败场景的初始地速均值 18.1 m/s，成功场景 15.7 m/s（17 m/s 空速 + 4 m/s 随机风向）。但速度只解释一部分：把这 27 个场景都按 15 m/s 规划，只有 10 个能成功，其余场景的障碍布局本身就需要更急的转弯（最优候选每 4 m 转弯中位数 7.27°）。改进规划器的工作正在进行，见下方 7.2 的已知限制。
 
-![A*+B-Spline+MPC vs Reactive APF Animation](paper_experiments/exp3_astar_vs_apf_demo.gif)
+![A*+B-Spline vs Reactive APF Animation](paper_experiments/exp3_astar_vs_apf_demo.gif)
 
 ![50-Scene Planning Benchmark](paper_experiments/exp3_50scenes_planning_comparison.png)
 
 #### 6.3 纯 RL v2（零启发式 + 4 帧历史 + PFSP 自博弈 + 能量/被锁奖励）100 局统计评测
-- 对阵**反应式防御蓝机** + `0.4 s` 延迟（N=100）：纯 RL v2 实现 **`0.0%` 坠机/被锁败率**，平均瞄准角从旧版 `51.2°` 降至 **`34.6° ± 5.7°`**（均值与方差均优于 PurePursuit `36.1° ± 8.7°` 与 LeadPursuit `36.3° ± 9.0°`）。
+- 自博弈对手采样改为真正的 PFSP：每代训练前测当前策略对各快照的胜率 p，按 (1−p)²+0.05 加权（旧版只按代次线性加权）。
+- 评测分别报告胜 / 负 / 坠机 / 平局。旧版“0% 败率”指未被锁定也未坠机，但同一策略在 7.1 节评测中胜率只有 14%，绝大多数为平局，旧表述易误读。**【待重跑】**
 
 ![Pure RL v2 vs Reactive Blue Animation](paper_experiments/rl_v2_pure_combat_demo.gif)
 
@@ -90,28 +102,33 @@
 
 ---
 
-### 7. 终极收官三项优化成果（残差 RL 三种子消融 + PX4 实机 A\*+B 样条 + 在线自适应延迟 MPC）
+### 7. 三项优化（残差 RL 三种子消融 + PX4 实机 A\*+B 样条 + 在线自适应延迟预测）
 
-#### 7.1 3 种子显式延迟残差 RL（LeadPursuit + 4 帧残差 PPO）四方 100 局统计消融
-- 在 `0.4 s` HITL 延迟下对阵反应式蓝机（N=100）：**Lead + Residual RL** 取得 **`73.0%` 胜率**（优于 `LeadPursuit 65.0%`、`PurePursuit 55.0%`、`Pure RL v2 14.0%`），平均瞄准角降至 **`31.7° ± 7.7°`**（相对 LeadPursuit Welch t 检验 **$p = 0.0070 < 0.01$**），最长锁定时间提升至 **`1.85 s`**。
+#### 7.1 3 种子显式延迟残差 RL（LeadPursuit + 4 帧残差 PPO）100 局统计消融
+- 旧版按训练奖励挑出最好的一个种子再评测，存在选择偏差；胜率又对 0/1 数据用了 t 检验。按双比例检验，旧数据 73% vs 65%（N=100）的 p≈0.22，**胜率差异不显著**；ATA 的改善（31.7° vs LeadPursuit，Welch p=0.007）是旧数据中唯一显著的结果。
+- 新版对三个种子分别导出、分别评测，报告种子间均值 ± 标准差（n=3）以及 300 局合并对 LeadPursuit 的 Fisher / Welch 检验。**【待重跑】**
 
 ![3-Seed Residual RL Full Combat Demo](paper_experiments/opt1_residual_rl_demo.gif)
 
 ![3-Seed Residual RL & 4-Way 100-Ep Ablation](paper_experiments/opt1_residual_rl_3seeds_eval.png)
 
-#### 7.2 完整 A\* + 三次 B 样条 + Delay-MPC 上 PX4 实机闭环飞越 9 塔走廊
-- 纯 NumPy 零外部依赖 ROS 2 节点（`traj_planning_3d/ros2_astar_bspline_px4_node.py`）在 **PX4 SITL + Gazebo Harmonic (`gz_rc_cessna`)** 上以 `25 Hz` 实机闭环飞越 9 塔障碍走廊：`16.5 ms` 完成 A\* + B 样条规划，全程零碰撞抵达目标（终距 `12.0 m`），最小安全净空 **`16.86 m`**，B 样条横向跟踪 RMSE 仅 **`4.54 m`**。
+#### 7.2 A\* + 三次 B 样条 + 延迟预测制导：PX4 SITL 闭环飞越 9 塔走廊
+- ROS 2 节点（`traj_planning_3d/ros2_astar_bspline_px4_node.py`）在 **PX4 SITL + Gazebo Harmonic (`gz_rc_cessna`)** 上以 `25 Hz` 闭环飞越 9 塔障碍走廊。规划与制导数学已移到无 ROS 依赖的 `astar_bspline_core.py`，行为不变。重规划为偏离触发（每秒检查一次，偏离样条 > 20 m 时重规划），不是固定 1 Hz。
+- 旧版数字（16.5 ms、终距 12.0 m、净空 16.86 m、RMSE 4.54 m）是重构前某次飞行的结果，已由下面的回归结果取代。
+- **2026-12-11 Gazebo 回归（`.fixwing-runs/astar-regression-20261211-161004-8a7498/`）：** 7 个工况中 6 个 PASS（两轮无风 + 东西南北 2.5 m/s 风）。Offboard 段最小水平净空 17.26–19.52 m，切入 Hold 时距目标 2.08–3.99 m，`calm-1` 初始规划耗时 26.9 ms。`replan` 工况完成 1 次重规划并到达目标（净空 17.26 m），但因 Hold 阶段出现 4.8 s 位置遥测中断被判 FAIL；中断发生在节点停止 Offboard 约 3 s 后，前后位置只差 0.03 m，判断为仿真卡顿。跟踪 RMSE 本轮未统计。
 
-![Live PX4 A* + Cubic B-Spline + Delay-MPC Flight Demo](traj_planning_3d/px4_astar_bspline_demo.gif)
+![Live PX4 A* + Cubic B-Spline + Delay-Predictive Guidance Flight Demo](traj_planning_3d/px4_astar_bspline_demo.gif)
 
-![Live PX4 A* + Cubic B-Spline + Delay-MPC Flight](traj_planning_3d/px4_astar_bspline_flight.png)
+![Live PX4 A* + Cubic B-Spline + Delay-Predictive Guidance Flight](traj_planning_3d/px4_astar_bspline_flight.png)
 
-#### 7.3 未知时变延迟在线辨识 + Adaptive-Delay-MPC（无先验延迟知识）
-- 面对未知 `0.16 s → 0.72 s → 0.28 s` 链路延迟跳变，在严格同增益（`KP=0.45, KV=0.95`）5 种子评测中，**Adaptive-Delay-MPC** 将全程 3D RMSE 从 `DF-Baseline` 的 `128.29 m` 与 `Fixed-Delay MPC (0.24s)` 的 `147.55 m` 降至 **`26.13 ± 1.11 m`**（降幅 **79.6% / 82.3%**，单步仅 `0.40 ms`），全面稳定运行。
+#### 7.3 未知时变延迟在线辨识 + 自适应延迟预测跟踪
+- 面对 `0.16 s → 0.72 s → 0.28 s` 链路延迟跳变，同增益（`KP=0.45, KV=0.95`）对比 DF-Baseline、固定 0.24 s 预测、自适应预测、真值预测（上界）。
+- 旧版估计器初值 0.16 s 恰好等于真实初始延迟，“无先验”不成立；现改为从 0 开始。5 个种子只改变风向（±15°），参考轨迹与延迟曲线相同，统计意义有限。方法改名为 Delay-Pred（无滚动优化）。旧数字（26.13 m、79.6%/82.3%）作废。
+- **2026-12-11 重跑结果（5 种子）：** 自适应 Delay-Pred 总 RMSE 26.31 ± 0.99 m，DF-Baseline 128.29 ± 63.75 m，固定 0.24 s 预测 147.55 ± 40.69 m，分别降低 79.5% 和 82.2%。0.72 s 高延迟段 34.32 ± 1.27 m vs DF 56.68 ± 26.13 m（降低 39.4%）。**需要注意：** 自适应方法比使用真实延迟的 Oracle（32.77 ± 1.41 m）还低 19.7%，且其延迟估计 MAE 为 0.209 s，相对 0.16–0.72 s 的真实延迟并不准。所以收益不能归因于“准确辨识了延迟”，Oracle 也不能再称为上界；这一点需要查明后再写结论。
 
-![Online Adaptive-Delay-MPC Full Demo](paper_experiments/exp4_adaptive_delay_mpc_demo.gif)
+![Online Adaptive Delay-Pred Full Demo](paper_experiments/exp4_adaptive_delay_mpc_demo.gif)
 
-![Online Adaptive-Delay-MPC under Time-Varying Delay](paper_experiments/exp4_adaptive_delay_mpc.png)
+![Online Adaptive Delay-Pred under Time-Varying Delay](paper_experiments/exp4_adaptive_delay_mpc.png)
 
 ---
 
@@ -126,6 +143,11 @@ Fixwing/
 ├── 启动ROS2_Offboard测试.bat                     # 一键启动 ROS 2 S 弯 Offboard 控制测试
 ├── 启动JSBSim_ONNX跨域实飞.bat                   # 一键运行 JSBSim ONNX 策略接管 PX4 实飞
 ├── 启动3D避障轨迹规划实飞.bat                     # 一键运行 PX4 三维密集障碍物避障实飞
+├── RERUN_CHECKLIST.md                             # 修订后需要重跑/复测的步骤与验收标准
+├── fixwing_common/                               # 训练与部署共用（无 ROS/JSBSim 依赖）
+│   ├── fixedwing_obs.py                          # 单机策略观测/动作契约 + 机型参数 (obs v2)
+│   ├── geometry.py / paths.py                    # 角度、四元数、仓库相对路径w
+├── tests/                                        # pytest 单元测试（观测一致性、规划核心、实验不变量）
 ├── fixwing_offboard_node.py                      # ROS 2 双模式（姿态/航点）固定翼 Offboard 模板
 ├── run_cessna_flight.py                          # MAVLink 自动起飞、盘旋与遥测录制脚本
 ├── render_cessna_video.py                        # PX4 自主起飞盘旋 3D 视频/动图渲染脚本
@@ -145,7 +167,9 @@ Fixwing/
 │   └── dogfight_1v1_demo.gif / .mp4 / _eval.png  # 1v1 空战 3D 动图、高清视频与评估图
 ├── traj_planning_3d/
 │   ├── ros2_3d_obstacle_planner_node.py          # ROS 2 三维障碍物走廊避障规划与跟踪节点
-│   ├── astar_bspline_mpc_benchmark.py            # A* + 三次 B 样条 + 1 Hz 重规划 + 延迟 MPC (50 场景评测)
+│   ├── astar_bspline_core.py                     # A* + B 样条 + 延迟预测制导核心（实飞节点与基准共用）
+│   ├── ros2_astar_bspline_px4_node.py            # PX4 实飞节点（I/O、安全状态机、Hold 交接）
+│   ├── astar_bspline_mpc_benchmark.py            # 50 场景基准：APF vs A*+B样条，同一跟踪律（文件名沿用）
 │   ├── plot_obstacle_flight.py / render_obstacle_video.py
 │   └── obstacle_avoidance_result.png / _demo.gif # PX4 实飞 3D 避障评估图与动图
 ├── paper_experiments/
@@ -210,12 +234,20 @@ A* 演示会打开或复用 Gazebo 三维窗口。红色柱体表示规划用障
 
 只想跑部分工况时，可在 PowerShell 执行 `& '.\一键复测Humble_A星B样条_Gazebo.bat' calm-1 replan`。全部通过返回退出码 0。工况失败或验收数据缺失返回非零退出码。
 
+**已知限制（2026-12-11）：** 规划器只接受最大滚转角 34° 能飞出的曲线。在演示用的 9 障碍走廊里，最好的候选曲线每 4 m 转 5.10°。地速 18 m/s 时上限只有 4.68°，因此地速在约 17 m/s 以上时，初始规划会失败，节点报 `No initial spline meeting the turn and clearance limits` 并退出。SITL 实测巡航地速为 13.5–15.4 m/s，不受影响，但顺风工况可能触发。改进规划器的工作正在进行。
+
 ### 3. 运行第二阶段 JSBSim RL 训练与 Sim-to-PX4 跨域实飞
 ```bash
-# 在 Windows 端重新训练 PPO 并导出 ONNX
+# 在 Windows 端重新训练 PPO 并导出 ONNX（同时写出 policy_jsbsim_fixwing.json 元数据）
 python rl_jsbsim/train_ppo_and_export.py
 ```
-训练完成后，在飞机空中盘旋时双击 `启动JSBSim_ONNX跨域实飞.bat` 即可在 QGC 实时观看 ONNX 策略接管 PX4 追击三维目标。
+训练完成后，在飞机空中盘旋时双击 `启动JSBSim_ONNX跨域实飞.bat` 即可在 QGC 实时观看 ONNX 策略接管 PX4 追击三维目标。缺少元数据或观测版本不符时，启动脚本和节点都会拒绝运行。
+
+### 单元测试
+```bash
+python -m pytest tests -q
+```
+依赖 JSBSim / SB3 的用例在缺少对应包时自动跳过。
 
 ---
 

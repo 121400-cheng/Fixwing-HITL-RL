@@ -8,7 +8,9 @@ Features:
   - Standard Dogfight Geometry:
       * ATA (Antenna Train Angle): Red nose to Blue line-of-sight angle (0 deg = dead-on aim).
       * AA  (Aspect Angle): Blue tail to Red angle (0 deg = pure 6 o'clock tail-chase).
-      * WEZ (Weapon Engagement Zone): dist in [150, 1200] m, ATA < 30 deg, AA < 60 deg.
+      * WEZ (Weapon Engagement Zone): dist in [150, 1100] m, ATA < 30 deg, AA < 60 deg.
+  - Win: WEZ held for LOCK_WIN_S = 2.2 s (11 decision steps at 5 Hz). Earlier comments said
+    2.4 s, but int(2.4 / 0.2) evaluates to 11 in floating point, so 2.2 s was always the rule.
 """
 import math
 from collections import deque
@@ -20,6 +22,7 @@ import jsbsim
 FT_TO_M = 0.3048
 M_TO_FT = 1.0 / FT_TO_M
 KT_TO_MPS = 0.514444
+LOCK_WIN_S = 2.2
 
 
 def wrap_pi(angle: float) -> float:
@@ -122,6 +125,47 @@ def compute_combat_geometry(red, blue):
     return dist, ata, aa, closure
 
 
+def build_obs_v1(r_st, b_st):
+    """16-dim observation of the v1 environment (policy_1v1_f16.onnx). Returns (obs, dist, ata, aa)."""
+    dist, ata, aa, closure = compute_combat_geometry(r_st, b_st)
+    rel = b_st["pos"] - r_st["pos"]
+    sy, cy = math.sin(r_st["yaw"]), math.cos(r_st["yaw"])
+    dx_fwd = rel[1] * cy + rel[0] * sy
+    dy_right = -rel[1] * sy + rel[0] * cy
+    dz = rel[2]
+
+    d_psi = wrap_pi(math.atan2(rel[0], rel[1]) - r_st["yaw"])
+    elev = math.atan2(dz, math.hypot(rel[0], rel[1]) + 1e-6)
+    rel_hdg = wrap_pi(b_st["yaw"] - r_st["yaw"])
+
+    obs = np.array([
+        np.clip(dx_fwd / 1500.0, -3.0, 3.0),
+        np.clip(dy_right / 1500.0, -3.0, 3.0),
+        np.clip(dz / 400.0, -3.0, 3.0),
+        math.sin(d_psi),
+        math.cos(d_psi),
+        np.clip(elev / (math.pi / 4.0), -2.0, 2.0),
+        math.cos(ata),
+        math.cos(aa),
+        np.clip(closure / 120.0, -3.0, 3.0),
+        math.sin(rel_hdg),
+        math.cos(rel_hdg),
+        np.clip((r_st["airspeed"] - 155.0) / 50.0, -3.0, 3.0),
+        np.clip((r_st["pos"][2] - 1500.0) / 500.0, -3.0, 3.0),
+        np.clip(r_st["roll"] / (math.pi / 2.0), -2.0, 2.0),
+        np.clip(r_st["pitch"] / (math.pi / 4.0), -2.0, 2.0),
+        np.clip(r_st["r"] / 1.0, -3.0, 3.0),
+    ], dtype=np.float32)
+    return obs, dist, ata, aa
+
+
+def map_action_v1(act):
+    """v1 action mapping: roll +-55 deg, pitch +-20 deg, throttle 0.725 +- 0.275."""
+    act = np.clip(np.asarray(act, dtype=np.float32), -1.0, 1.0)
+    return (float(act[0]) * math.radians(55.0), float(act[1]) * math.radians(20.0),
+            0.725 + 0.275 * float(act[2]))
+
+
 class JSBSim1v1CombatEnv(gym.Env):
     metadata = {"render_modes": []}
 
@@ -142,14 +186,14 @@ class JSBSim1v1CombatEnv(gym.Env):
 
         self.step_count = 0
         self.lock_steps = 0
-        self.lock_goal_steps = int(2.4 / self.dt_ctrl)  # Hold WEZ for 2.4s to win
+        self.lock_goal_steps = int(round(LOCK_WIN_S / self.dt_ctrl))  # 11 steps at 5 Hz
         self.prev_dist = 0.0
         self.prev_action = np.zeros(3, dtype=np.float32)
         self.blue_maneuver_seed = 0.0
         self.action_queue = deque()
 
     def _blue_scripted_policy(self, b_st, r_st, t_sec: float):
-        """Maneuvering Blue opponent: S-weave + defensive break turn if Red gets close."""
+        """Scripted Blue opponent: sinusoidal S-weave with altitude hold (NOT reactive to Red)."""
         # Sinusoidal evasive weave
         base_roll = math.radians(32.0) * math.sin(0.22 * t_sec + self.blue_maneuver_seed)
         # Altitude hold around 1550 m
@@ -158,36 +202,7 @@ class JSBSim1v1CombatEnv(gym.Env):
         return float(base_roll), cmd_pitch, 0.72
 
     def _build_obs(self, r_st, b_st):
-        dist, ata, aa, closure = compute_combat_geometry(r_st, b_st)
-        rel = b_st["pos"] - r_st["pos"]
-        sy, cy = math.sin(r_st["yaw"]), math.cos(r_st["yaw"])
-        dx_fwd = rel[1] * cy + rel[0] * sy
-        dy_right = -rel[1] * sy + rel[0] * cy
-        dz = rel[2]
-
-        d_psi = wrap_pi(math.atan2(rel[0], rel[1]) - r_st["yaw"])
-        elev = math.atan2(dz, math.hypot(rel[0], rel[1]) + 1e-6)
-        rel_hdg = wrap_pi(b_st["yaw"] - r_st["yaw"])
-
-        obs = np.array([
-            np.clip(dx_fwd / 1500.0, -3.0, 3.0),
-            np.clip(dy_right / 1500.0, -3.0, 3.0),
-            np.clip(dz / 400.0, -3.0, 3.0),
-            math.sin(d_psi),
-            math.cos(d_psi),
-            np.clip(elev / (math.pi / 4.0), -2.0, 2.0),
-            math.cos(ata),
-            math.cos(aa),
-            np.clip(closure / 120.0, -3.0, 3.0),
-            math.sin(rel_hdg),
-            math.cos(rel_hdg),
-            np.clip((r_st["airspeed"] - 155.0) / 50.0, -3.0, 3.0),
-            np.clip((r_st["pos"][2] - 1500.0) / 500.0, -3.0, 3.0),
-            np.clip(r_st["roll"] / (math.pi / 2.0), -2.0, 2.0),
-            np.clip(r_st["pitch"] / (math.pi / 4.0), -2.0, 2.0),
-            np.clip(r_st["r"] / 1.0, -3.0, 3.0),
-        ], dtype=np.float32)
-        return obs, dist, ata, aa
+        return build_obs_v1(r_st, b_st)
 
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
@@ -226,9 +241,7 @@ class JSBSim1v1CombatEnv(gym.Env):
         self.action_queue.append(action)
         exec_act = self.action_queue.popleft()
 
-        cmd_roll = float(exec_act[0]) * math.radians(55.0)
-        cmd_pitch = float(exec_act[1]) * math.radians(20.0)
-        cmd_thr = 0.725 + 0.275 * float(exec_act[2])
+        cmd_roll, cmd_pitch, cmd_thr = map_action_v1(exec_act)
 
         b_st = self.blue.get_state()
         r_st = self.red.get_state()

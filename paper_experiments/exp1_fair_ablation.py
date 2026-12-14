@@ -1,20 +1,29 @@
 # -*- coding: utf-8 -*-
 """
-Trajectory Planning Optimization #3 & #4:
-Strict Control-Variable Fair Ablation Study (Identical Feedback Gains Across All Methods!)
-Fixes:
-  1) Reference trajectory speed (45 m/s) & curvature strictly inside C172P cruise envelope -> 0s-delay RMSE ~10-15m!
-  2) ALL 4 methods share the EXACT SAME (kp, kv) gains; each ablation toggles ONLY ONE component:
-       - M1: DF-Baseline        (No delay comp, No wind comp)
-       - M2: DF + WindComp      (+ ground-course wind triangle compensation ONLY)
-       - M3: Delay-MPC          (+ explicit state-prediction MPC delay compensation ONLY)
-       - M4: Delay-MPC + Wind   (Full Proposed: Delay-MPC + WindComp)
+Delay-compensation ablation on JSBSim c172p tracking a 3D slalom, 5 m/s wind, 5 seeds.
+
+All methods share the same feedback gains (KP=0.25, KV=0.75), the same differential-
+flatness attitude map, the same throttle law, and the same inner loop. Each method
+changes ONE thing:
+  - DF-Baseline              : no delay compensation
+  - Fixed-Preview (0.4s)     : feed-forward reference preview by 0.4 s only (feedback uncompensated)
+  - Delay-Pred (known tau)   : constant-velocity state prediction over the TRUE delay tau
+                               (upper bound: the predictor is given the exact delay)
+  - Delay-Pred (tau_hat=0.4s): same predictor, but with a fixed nominal tau_hat = 0.4 s at
+                               every true delay -> robustness to delay mismatch
+
+Naming: "Delay-Pred" is a Smith-style predictor + PD/flatness tracker. There is no
+receding-horizon optimisation, so it is not called MPC.
+
+The reference (44 m/s, +-110 m slalom) is the one actually used; the 0-delay RMSE it
+yields is reported by the script (it is not tuned to a target value).
 """
 import os
 import csv
 import math
 import time
 from collections import deque
+from pathlib import Path
 import numpy as np
 import jsbsim
 import matplotlib
@@ -24,7 +33,7 @@ import matplotlib.pyplot as plt
 plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
-OUT_DIR = r"d:\Fixwing\paper_experiments"
+OUT_DIR = str(Path(__file__).resolve().parent)
 os.makedirs(OUT_DIR, exist_ok=True)
 CSV_OUT = os.path.join(OUT_DIR, "exp1_fair_ablation.csv")
 PNG_OUT = os.path.join(OUT_DIR, "exp1_fair_ablation.png")
@@ -32,6 +41,15 @@ PNG_OUT = os.path.join(OUT_DIR, "exp1_fair_ablation.png")
 FT_TO_M = 0.3048
 M_TO_FT = 1.0 / FT_TO_M
 G = 9.81
+
+KP = 0.25
+KV = 0.75
+NOMINAL_TAU_HAT = 0.40
+M_BASE = "DF-Baseline"
+M_PREVIEW = "Fixed-Preview (0.4s)"
+M_PRED = "Delay-Pred (known tau)"
+M_PRED_FIXED = "Delay-Pred (tau_hat=0.4s)"
+METHODS = [M_BASE, M_PREVIEW, M_PRED, M_PRED_FIXED]
 
 
 def ref_orbit_3d(t: float):
@@ -98,9 +116,8 @@ def run_fair_trial(method: str, delay_s: float, wind_mps: float, seed: int = 0, 
     fdm["atmosphere/wind-north-fps"] = wind_mps * math.cos(w_ang) * M_TO_FT
     fdm["atmosphere/wind-east-fps"] = wind_mps * math.sin(w_ang) * M_TO_FT
 
-    # IDENTICAL feedback gains across ALL 3 methods (strict control variable!)
-    KP = 0.25
-    KV = 0.75
+    if method not in METHODS:
+        raise ValueError(f"Unknown method {method!r}; expected one of {METHODS}")
 
     delay_steps = max(0, int(round(delay_s / dt_ctrl)))
     cmd_queue = deque([(0.0, 0.02, 0.72)] * max(1, delay_steps + 1), maxlen=40)
@@ -136,14 +153,14 @@ def run_fair_trial(method: str, delay_s: float, wind_mps: float, seed: int = 0, 
         traj_ref.append(p_ref)
 
         t0 = time.perf_counter()
-        if method == "Delay-MPC (Proposed)":
-            # Clean Smith/MPC delay-state prediction (no noisy accel diff, IDENTICAL KP, KV!)
-            tau_eff = delay_s
+        if method in (M_PRED, M_PRED_FIXED):
+            # Constant-velocity state prediction over tau (same KP, KV as every other method).
+            tau_eff = delay_s if method == M_PRED else NOMINAL_TAU_HAT
             p_pred = pos + vel * tau_eff
             pr_h, vr_h, ar_h = ref_orbit_3d(t + tau_eff)
             a_cmd = ar_h + np.clip(KP * (pr_h - p_pred) + KV * (vr_h - vel), -9.0, 9.0)
             roll_c, pitch_c = flatness_map(vr_h, a_cmd)
-        elif method == "Fixed-Preview (0.4s)":
+        elif method == M_PREVIEW:
             # Fixed 0.4s feedforward preview only (IDENTICAL KP, KV!)
             pr_f, vr_f, ar_f = ref_orbit_3d(t + 0.40)
             a_cmd = ar_f + np.clip(KP * (p_ref - pos) + KV * (v_ref - vel), -9.0, 9.0)
@@ -187,7 +204,7 @@ def run_fair_trial(method: str, delay_s: float, wind_mps: float, seed: int = 0, 
 
 
 def main():
-    methods = ["DF-Baseline", "Fixed-Preview (0.4s)", "Delay-MPC (Proposed)"]
+    methods = METHODS
     delays = [0.0, 0.2, 0.4, 0.6, 0.8]
     wind = 5.0
     seeds = [1, 2, 3, 4, 5]
@@ -197,7 +214,8 @@ def main():
     rows = []
     showcase_06 = {}
 
-    print("[Exp 1 Fair Ablation] Identical gains (KP=0.14, KV=0.65) across all 3 methods, 5m/s wind...")
+    print(f"[Exp 1 Fair Ablation] Identical gains (KP={KP}, KV={KV}) across all {len(methods)} methods, "
+          f"{wind:.0f} m/s wind, {len(seeds)} seeds...")
     for d in delays:
         for m in methods:
             res = [run_fair_trial(m, delay_s=d, wind_mps=wind, seed=s, duration=65.0) for s in seeds]
@@ -205,16 +223,18 @@ def main():
             vr = [r["vel_rmse"] for r in res]
             cm = [r["comp_ms"] for r in res]
             mean_rmse[m].append(float(np.mean(pr)))
-            std_rmse[m].append(float(np.std(pr)))
-            rows.append([m, f"{d:.1f}", f"{wind:.1f}", f"{np.mean(pr):.2f} ± {np.std(pr):.2f}",
-                         f"{np.mean(vr):.2f} ± {np.std(vr):.2f}", f"{np.mean(cm):.4f}"])
+            std_rmse[m].append(float(np.std(pr, ddof=1)))
+            rows.append([m, f"{d:.1f}", f"{wind:.1f}", f"{np.mean(pr):.2f} ± {np.std(pr, ddof=1):.2f}",
+                         f"{np.mean(vr):.2f} ± {np.std(vr, ddof=1):.2f}", f"{np.mean(cm):.4f}"])
             if d == 0.6:
                 showcase_06[m] = res[0]
-        print(f"  Delay={d:.1f}s | Base={mean_rmse['DF-Baseline'][-1]:5.2f}m | Fixed={mean_rmse['Fixed-Preview (0.4s)'][-1]:5.2f}m | "
-              f"Delay-MPC={mean_rmse['Delay-MPC (Proposed)'][-1]:5.2f}m")
+        print(f"  Delay={d:.1f}s | " + " | ".join(f"{m}={mean_rmse[m][-1]:6.2f}m" for m in methods))
 
-    imp = (1.0 - mean_rmse["Delay-MPC (Proposed)"][3] / mean_rmse["DF-Baseline"][3]) * 100.0
-    print(f"[Fair Ablation] At 0.6s delay + 5m/s wind: Delay-MPC reduces RMSE by {imp:.1f}% with IDENTICAL gains!")
+    i06 = delays.index(0.6)
+    imp_known = (1.0 - mean_rmse[M_PRED][i06] / mean_rmse[M_BASE][i06]) * 100.0
+    imp_fixed = (1.0 - mean_rmse[M_PRED_FIXED][i06] / mean_rmse[M_BASE][i06]) * 100.0
+    print(f"[Fair Ablation] 0.6 s delay: known-tau predictor {imp_known:+.1f}% RMSE reduction, "
+          f"fixed tau_hat={NOMINAL_TAU_HAT}s predictor {imp_fixed:+.1f}% (vs DF-Baseline, same gains)")
 
     with open(CSV_OUT, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
@@ -222,14 +242,15 @@ def main():
         w.writerows(rows)
 
     fig = plt.figure(figsize=(14.5, 4.5), dpi=220)
-    colors = {"DF-Baseline": "#EF4444", "Fixed-Preview (0.4s)": "#F59E0B", "Delay-MPC (Proposed)": "#0284C7"}
+    colors = {M_BASE: "#EF4444", M_PREVIEW: "#F59E0B", M_PRED: "#0284C7", M_PRED_FIXED: "#7C3AED"}
+    imp = imp_known
 
     ax1 = fig.add_subplot(1, 3, 1)
-    rp = showcase_06["Delay-MPC (Proposed)"]["traj_ref"]
+    rp = showcase_06[M_PRED]["traj_ref"]
     ax1.plot(rp[:, 0], rp[:, 1], color="#111827", ls="--", lw=2.0, label="参考轨迹 (3D Slalom)")
     for m in methods:
         ap = showcase_06[m]["traj_act"]
-        ax1.plot(ap[:, 0], ap[:, 1], color=colors[m], lw=1.7 if m != "Delay-MPC (Proposed)" else 2.2, label=m)
+        ax1.plot(ap[:, 0], ap[:, 1], color=colors[m], lw=1.7 if m != M_PRED else 2.2, label=m)
     ax1.set_title("(a) 0.6s 延迟 + 5m/s 侧风轨迹跟踪对比")
     ax1.set_xlabel("East (m)"); ax1.set_ylabel("North (m)")
     ax1.axis("equal"); ax1.grid(True, ls="--", alpha=0.45); ax1.legend(fontsize=7.5)
@@ -237,13 +258,13 @@ def main():
     ax2 = fig.add_subplot(1, 3, 2)
     for m in methods:
         ax2.errorbar(delays, mean_rmse[m], yerr=std_rmse[m], marker="o", lw=2.1, capsize=3.5, color=colors[m], label=m)
-    ax2.set_title(f"(b) 严格控变量消融：RMSE vs. 延迟 (0.6s 降幅 {imp:.1f}%)")
+    ax2.set_title(f"(b) RMSE vs. 真实延迟（已知 τ 时 0.6s 降幅 {imp:.1f}%）")
     ax2.set_xlabel("系统延迟 τ (s)"); ax2.set_ylabel("3D Position RMSE (m)")
     ax2.set_xticks(delays); ax2.grid(True, ls="--", alpha=0.45); ax2.legend(fontsize=8)
 
     ax3 = fig.add_subplot(1, 3, 3)
     bp = ax3.boxplot([showcase_06[m]["pe_series"] for m in methods],
-                     tick_labels=["DF\nBaseline", "Fixed\nPreview", "Delay-MPC\n(Proposed)"],
+                     tick_labels=["DF\nBaseline", "Fixed\nPreview", "Delay-Pred\n(known τ)", "Delay-Pred\n(τ̂=0.4s)"],
                      patch_artist=True, showfliers=False, medianprops=dict(color="#111827", lw=1.8))
     for p, m in zip(bp["boxes"], methods):
         p.set_facecolor(colors[m]); p.set_alpha(0.70)

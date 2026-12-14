@@ -18,9 +18,10 @@ from PIL import Image
 plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
-LOG_CSV = r"d:\Fixwing\cessna_flight_log.csv"
-OUT_MP4 = r"d:\Fixwing\cessna_sitl_demo.mp4"
-OUT_GIF = r"d:\Fixwing\cessna_sitl_demo.gif"
+_HERE = os.path.dirname(os.path.abspath(__file__))
+LOG_CSV = os.path.join(_HERE, "cessna_flight_log.csv")
+OUT_MP4 = os.path.join(_HERE, "cessna_sitl_demo.mp4")
+OUT_GIF = os.path.join(_HERE, "cessna_sitl_demo.gif")
 
 
 def load_log(path):

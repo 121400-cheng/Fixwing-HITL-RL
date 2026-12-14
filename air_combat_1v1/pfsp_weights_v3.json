@@ -1,0 +1,22 @@
+[
+  {
+    "generation": 2,
+    "learner_win_rates": [
+      0.9
+    ],
+    "weights": [
+      1.0
+    ]
+  },
+  {
+    "generation": 3,
+    "learner_win_rates": [
+      1.0,
+      0.4
+    ],
+    "weights": [
+      0.10869565217391305,
+      0.8913043478260869
+    ]
+  }
+]

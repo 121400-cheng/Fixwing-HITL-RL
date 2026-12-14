@@ -2,15 +2,16 @@
 """
 Connect to PX4 SITL (gz_rc_cessna) via MAVLink, execute autonomous fixed-wing
 Takeoff -> Climb -> Orbit 1 -> Cruise Reposition -> Orbit 2,
-and record real-time telemetry to d:\Fixwing\cessna_flight_log.csv.
+and record real-time telemetry to cessna_flight_log.csv next to this script.
 """
+import os
 import sys
 import time
 import math
 import csv
 from pymavlink import mavutil
 
-LOG_CSV = r"d:\Fixwing\cessna_flight_log.csv"
+LOG_CSV = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cessna_flight_log.csv")
 
 
 def get_phase_label(alt, spd, t_rel, reposition_sent):

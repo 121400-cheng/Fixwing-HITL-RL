@@ -3,9 +3,13 @@
 Train a PPO policy on JSBSimFixedWingEnv (6-DOF with wind & delay domain randomization),
 export the trained policy to ONNX for Jetson/ROS 2 deployment, and evaluate with onnxruntime.
 """
+import argparse
+import json
 import os
+import sys
 import time
 import math
+from pathlib import Path
 import numpy as np
 import torch
 import torch.nn as nn
@@ -17,14 +21,19 @@ from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import DummyVecEnv
 from stable_baselines3.common.callbacks import BaseCallback
 
-from jsbsim_fixwing_env import JSBSimFixedWingEnv
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from jsbsim_fixwing_env import JSBSimFixedWingEnv  # noqa: E402
+from fixwing_common import fixedwing_obs as fo  # noqa: E402
 
 plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
-OUT_DIR = r"d:\Fixwing\rl_jsbsim"
+OUT_DIR = str(Path(__file__).resolve().parent)
 MODEL_ZIP = os.path.join(OUT_DIR, "ppo_jsbsim_fixwing.zip")
 ONNX_PATH = os.path.join(OUT_DIR, "policy_jsbsim_fixwing.onnx")
+# Written next to the ONNX; ros2_onnx_policy_node.py refuses models whose obs_version differs.
+META_PATH = os.path.join(OUT_DIR, "policy_jsbsim_fixwing.json")
 EVAL_PNG = os.path.join(OUT_DIR, "rl_training_eval.png")
 
 
@@ -65,7 +74,7 @@ class OnnxablePolicy(nn.Module):
 
 def export_onnx(model: PPO, onnx_path: str):
     actor = OnnxablePolicy(model.policy).to("cpu").eval()
-    dummy_obs = torch.zeros((1, 12), dtype=torch.float32)
+    dummy_obs = torch.zeros((1, fo.OBS_DIM), dtype=torch.float32)
     torch.onnx.export(
         actor,
         dummy_obs,
@@ -171,6 +180,11 @@ def plot_results(cb: RewardTrackerCallback, traj, targets_history, captured_pts,
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--timesteps", type=int, default=180_000)
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args()
+
     os.makedirs(OUT_DIR, exist_ok=True)
     n_envs = 4
     vec_env = DummyVecEnv([
@@ -190,11 +204,11 @@ def main():
         clip_range=0.2,
         policy_kwargs=dict(net_arch=[128, 128]),
         verbose=0,
-        seed=42,
+        seed=args.seed,
     )
 
     cb = RewardTrackerCallback()
-    total_timesteps = 180_000
+    total_timesteps = args.timesteps
     print(f"[Train] Starting PPO on {n_envs}x JSBSimFixedWingEnv for {total_timesteps:,} steps...")
     t0 = time.time()
     model.learn(total_timesteps=total_timesteps, callback=cb)
@@ -204,6 +218,11 @@ def main():
 
     model.save(MODEL_ZIP)
     export_onnx(model, ONNX_PATH)
+    meta = fo.policy_metadata(fo.C172P)
+    meta.update({"timesteps": total_timesteps, "seed": args.seed})
+    with open(META_PATH, "w", encoding="utf-8") as f:
+        json.dump(meta, f, indent=2)
+    print(f"[Export] Saved policy metadata to {META_PATH}: {meta}")
     traj, targets_history, captured_pts, total_r, n_cap = evaluate_onnx(ONNX_PATH)
     plot_results(cb, traj, targets_history, captured_pts, n_cap)
 

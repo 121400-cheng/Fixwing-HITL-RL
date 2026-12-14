@@ -295,6 +295,8 @@ case "${1:-}" in
             onnx)
                 model="$repo/rl_jsbsim/policy_jsbsim_fixwing.onnx"
                 [[ -r "$model" ]] || fail "Missing model: $model"
+                [[ -r "${model%.onnx}.json" ]] ||
+                    fail "Missing ${model%.onnx}.json. Retrain with rl_jsbsim/train_ppo_and_export.py (obs v2)"
                 control=("$repo/rl_jsbsim/ros2_onnx_policy_node.py" --onnx "$model" --duration 45)
                 ;;
             obstacle)

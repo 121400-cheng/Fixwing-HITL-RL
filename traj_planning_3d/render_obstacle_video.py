@@ -18,7 +18,7 @@ from PIL import Image
 plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
-DIR = r"d:\Fixwing\traj_planning_3d"
+DIR = os.path.dirname(os.path.abspath(__file__))
 OBS_CSV = os.path.join(DIR, "obstacles_scene.csv")
 LOG_CSV = os.path.join(DIR, "obstacle_flight_log.csv")
 OUT_MP4 = os.path.join(DIR, "obstacle_avoidance_demo.mp4")

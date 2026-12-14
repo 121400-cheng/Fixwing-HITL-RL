@@ -1,6 +1,6 @@
 """
 Plot the real PX4 SITL (gz_rc_cessna) flight log of the live ROS 2
-A* + Uniform Cubic B-Spline + Delay-MPC node.
+A* + Uniform Cubic B-Spline + delay-predictive guidance node.
 """
 import os
 import csv
@@ -11,7 +11,7 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import Circle
 from mpl_toolkits.mplot3d import Axes3D  # noqa: F401
 
-OUT_DIR = r"d:\Fixwing\traj_planning_3d"
+OUT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def load_csv(path):
@@ -56,7 +56,7 @@ def main():
 
     fig = plt.figure(figsize=(15.5, 9.5))
     fig.suptitle(
-        f"Live PX4 SITL (gz_rc_cessna) Closed-Loop Flight: A* + Cubic B-Spline + Delay-MPC\n"
+        f"Live PX4 SITL (gz_rc_cessna) Closed-Loop Flight: A* + Cubic B-Spline + Delay-Predictive Guidance\n"
         f"ROS 2 Jazzy + uXRCE-DDS @ 25 Hz | 9-Tower Corridor | Final Goal Dist={dist_g[-1]:.1f} m | "
         f"MinClear={min_clear:.2f} m (Zero Collision) | Spline RMSE={rmse_xy:.2f} m",
         fontsize=12.5, fontweight="bold",
@@ -112,7 +112,7 @@ def main():
 
     # 4) Roll Command vs Actual Roll & Altitude
     ax4 = fig.add_subplot(2, 2, 4)
-    ax4.plot(t, roll_cmd, "--", color="#d62728", lw=1.5, label="Delay-MPC Roll Cmd (deg)")
+    ax4.plot(t, roll_cmd, "--", color="#d62728", lw=1.5, label="Guidance Roll Cmd (deg)")
     ax4.plot(t, roll, color="#1f77b4", lw=1.8, label="PX4 Actual Roll (deg)")
     ax4.set_xlabel("Flight Time (s)")
     ax4.set_ylabel("Roll Angle (deg)", color="#1f77b4")

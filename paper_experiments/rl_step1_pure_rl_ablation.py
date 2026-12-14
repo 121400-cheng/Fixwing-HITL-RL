@@ -11,12 +11,13 @@ from collections import deque
 import numpy as np
 import onnxruntime as ort
 
-sys.path.insert(0, r"d:\Fixwing\air_combat_1v1")
-from jsbsim_1v1_combat_env import F16Unit, compute_combat_geometry, wrap_pi
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(_REPO, "air_combat_1v1"))
+from jsbsim_1v1_combat_env import F16Unit, compute_combat_geometry, wrap_pi  # noqa: E402
 
-OUT_DIR = r"d:\Fixwing\paper_experiments"
+OUT_DIR = os.path.join(_REPO, "paper_experiments")
 os.makedirs(OUT_DIR, exist_ok=True)
-ONNX_PATH = r"d:\Fixwing\air_combat_1v1\policy_1v1_f16.onnx"
+ONNX_PATH = os.path.join(_REPO, "air_combat_1v1", "policy_1v1_f16.onnx")
 
 
 def build_obs_16(r_st, b_st):

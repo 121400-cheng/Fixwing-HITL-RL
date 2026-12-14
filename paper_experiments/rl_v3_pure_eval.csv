@@ -1,0 +1,5 @@
+Policy,Episodes,Delay_s,Win_Rate,Loss_Rate,Crash_Rate,Draw_Rate,Mean_ATA_deg,Max_Lock_s,p_v3_vs_this_Win_Fisher
+PurePursuit,100,0.4,68.0%,0.0%,0.0%,32.0%,36.36 ± 8.73,1.62 ± 0.93,8.786e-01
+LeadPursuit,100,0.4,73.0%,0.0%,0.0%,27.0%,36.38 ± 9.00,1.69 ± 0.90,7.542e-01
+Pure RL v2,100,0.4,18.0%,0.0%,0.0%,82.0%,32.95 ± 4.14,0.43 ± 0.86,9.199e-14
+Pure RL v3,100,0.4,70.0%,0.0%,0.0%,30.0%,30.01 ± 7.22,1.56 ± 0.99,-

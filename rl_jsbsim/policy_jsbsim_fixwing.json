@@ -1,0 +1,8 @@
+{
+  "obs_version": 2,
+  "obs_dim": 12,
+  "policy_hz": 5,
+  "train_profile": "c172p",
+  "timesteps": 180000,
+  "seed": 42
+}
